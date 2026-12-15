@@ -1,0 +1,114 @@
+# fleet-manager
+
+Hệ thống quản lý máy Ubuntu tự xây bằng Rust, dành cho dưới 50 máy trạm, kể cả máy ở xa nối về qua VPN. Không phụ thuộc Landscape, Ubuntu Pro hay Fleet.
+
+- **`fm-server`**: một binary chứa web UI, gateway cho agent và SQLite nhúng; chạy trong Docker Compose.
+- **`fm-agent`**: một binary chạy bằng systemd trên mỗi máy, tự kết nối ra server qua WebSocket + mTLS. Máy trạm không mở port nào.
+
+Thiết kế đầy đủ: [docs/DESIGN.md](docs/DESIGN.md).
+
+## Chức năng
+
+| | Trạng thái |
+| --- | --- |
+| Đăng ký máy bằng token dùng một lần, CA nội bộ, chứng chỉ client ed25519 | ✅ |
+| Kết nối mTLS, heartbeat 30 giây, online/offline (timeout 90 giây) | ✅ |
+| Inventory: phần cứng, hệ điều hành, mạng, gói deb/snap, bản cập nhật đang chờ, cần khởi động lại | ✅ |
+| Web UI: đăng nhập mật khẩu + TOTP, danh sách máy, chi tiết máy, cập nhật trực tiếp qua SSE | ✅ |
+| Docker Compose, unit systemd, gói `.deb` | ⏳ bước 1.6 |
+| Lệnh `refresh` / `update` / `reboot` / `shutdown`, hàng đợi lệnh, lịch sử | ⏳ giai đoạn 2 |
+| Thao tác hàng loạt, tag, tìm máy theo phần mềm, vai trò viewer, tự cập nhật agent | ⏳ giai đoạn 3 |
+
+Agent chỉ thực thi 4 action cố định ở trên; không có đường nào chạy shell hay lệnh tùy ý từ server.
+
+## Kiến trúc
+
+```
+ Admin (trình duyệt) ──HTTPS :443──►┌──────────── fm-server ────────────┐
+                                    │  Web UI + API (TOTP, SSE)         │
+                                    │  Agent gateway (mTLS, presence)   │◄── WebSocket mTLS :8443 ── fm-agent (LAN)
+                                    │  SQLite fm.db (WAL)               │◄── WebSocket mTLS :8443 ── fm-agent (VPN)
+                                    └───────────────────────────────────┘
+```
+
+| Thư mục | Nội dung |
+| --- | --- |
+| `crates/fm-proto` | Kiểu tin nhắn agent ↔ server (serde), kiểm tra phạm vi ngay khi deserialize |
+| `crates/fm-agent` | Agent: enroll, kết nối, heartbeat, thu thập inventory |
+| `crates/fm-server` | Server: CA, enrollment, gateway, presence, web UI (askama + htmx), migration sqlx |
+| `xtask` | Việc phụ cho dev (`cargo xtask dev-db`) |
+| `docs` | Thiết kế và các bước phát triển |
+
+## Build
+
+Cần Rust stable (edition 2024).
+
+```bash
+# DB mẫu để macro sqlx::query! kiểm tra SQL lúc biên dịch (đường dẫn trong .env)
+cargo xtask dev-db
+
+cargo build --release
+```
+
+Bản phát hành nhắm `x86_64-unknown-linux-musl` (build bằng `cross` hoặc `cargo-zigbuild`) để agent chạy được trên mọi bản Ubuntu.
+
+## Chạy thử
+
+### Server
+
+Cấu hình qua biến môi trường:
+
+| Biến | Mặc định | Ý nghĩa |
+| --- | --- | --- |
+| `FM_DATA_DIR` | `/data` | Chứa `fm.db` và thư mục `ca/` |
+| `FM_AGENT_LISTEN` | `0.0.0.0:8443` | Cổng cho agent |
+| `FM_WEB_LISTEN` | `0.0.0.0:443` | Cổng trang quản lý |
+| `FM_SERVER_NAMES` | `localhost` | Tên DNS/IP ghi vào chứng chỉ server, cách nhau bằng dấu phẩy |
+| `FM_WEB_CERT`, `FM_WEB_KEY` | — | Chứng chỉ và khóa PEM của công ty cho cổng 443 (đặt cả hai hoặc không đặt) |
+| `RUST_LOG` | `info` | Mức log |
+
+```bash
+FM_DATA_DIR=./data FM_WEB_LISTEN=127.0.0.1:8444 FM_SERVER_NAMES=localhost \
+  cargo run -p fm-server
+```
+
+Lần chạy đầu, server tạo hai CA nội bộ trong `$FM_DATA_DIR/ca/` (kênh agent và trang quản lý) cùng tài khoản `admin`; mật khẩu tạm được in ra log đúng một lần. Import `ca/web-ca.crt` vào trình duyệt, mở trang quản lý, đăng nhập rồi đặt mật khẩu mới và quét mã TOTP.
+
+### Đăng ký một máy
+
+Trên server, tạo token (dùng một lần, hết hạn sau 24 giờ):
+
+```bash
+FM_DATA_DIR=./data cargo run -p fm-server -- token create
+```
+
+Trên máy Ubuntu, với quyền root:
+
+```bash
+fm-agent enroll --server <tên-server>:8443 --token <token>
+fm-agent run
+```
+
+`enroll` sinh khóa ed25519 ngay trên máy (khóa không rời máy), lấy chứng chỉ client và ghi cấu hình vào `/etc/fm-agent/`. `run` đọc `/etc/fm-agent/config.toml` (đổi bằng `--config`).
+
+## Bảo mật
+
+- Server có quyền ra lệnh cho mọi máy: chỉ mở cổng 443 và 8443 cho LAN và dải VPN, không mở ra internet.
+- Kênh agent dùng mTLS (TLS 1.3); agent chỉ tin CA được ghim lúc enroll.
+- Trang quản lý: argon2id + TOTP, cookie `__Host-` `HttpOnly`/`Secure`/`SameSite=Strict`, CSP không script inline, chống dò mật khẩu.
+- Mọi thao tác của admin ghi vào `audit_log` (chỉ thêm, không sửa, không xóa).
+- Thư mục `ca/` phải backup riêng: mất CA thì phải đăng ký lại toàn bộ máy.
+
+## Phát triển
+
+Quy ước làm việc ở [CLAUDE.md](CLAUDE.md), các bước ở [docs/PROMPTS.md](docs/PROMPTS.md). Trước mỗi commit:
+
+```bash
+cargo fmt --all
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+## Giấy phép
+
+Mã nguồn nội bộ, không phát hành công khai (`LicenseRef-Proprietary`).
