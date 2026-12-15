@@ -1,0 +1,21 @@
+//! fm-server: gateway cho agent (8443), web UI (443, bước 1.5) và SQLite.
+
+pub mod audit;
+pub mod config;
+pub mod db;
+pub mod enroll;
+pub mod gateway;
+pub mod pki;
+
+/// Crypto provider cho rustls: dùng ring (đã chọn để không phải build aws-lc-rs).
+/// Từ rustls 0.23.48 provider này bị đánh dấu deprecated vì không có trao đổi
+/// khóa hậu lượng tử; chấp nhận được cho mạng LAN/VPN nội bộ. Xem DESIGN.md.
+#[allow(deprecated)]
+pub fn crypto_provider() -> std::sync::Arc<rustls::crypto::CryptoProvider> {
+    std::sync::Arc::new(rustls::crypto::ring::default_provider())
+}
+
+/// Thời gian hiện tại, Unix giây.
+pub fn unix_now() -> i64 {
+    time::OffsetDateTime::now_utc().unix_timestamp()
+}

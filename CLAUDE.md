@@ -26,6 +26,7 @@ deploy/
 docs/
   DESIGN.md
   PROMPTS.md
+xtask/                # việc phụ cho dev: `cargo xtask dev-db`
 ```
 
 ## Stack đã chốt
@@ -33,6 +34,7 @@ docs/
 - Agent: `tokio`, `tokio-tungstenite`, `rustls`, `serde`/`serde_json`, `sysinfo`, `tracing`.
 - Server: `axum`, `rustls`, `sqlx` (SQLite, chế độ WAL), `askama`, `rust-embed`, `argon2`, `totp-rs`, `tracing`.
 - Proto (`fm-proto`): `serde`, `thiserror`, `uuid` (feature `serde`, cho `cmd_id`).
+- Chung cho agent và server (thêm ở bước 1.2): `tokio-rustls`, `rcgen` (CA, CSR, ký chứng chỉ), `ring` (SHA-256, số ngẫu nhiên; rustls dùng provider ring, không dùng aws-lc-rs), `hyper`/`hyper-util`/`http-body-util`, `tracing-subscriber` (fmt), `time`. Agent thêm `toml`. CLI tự parse, không dùng `clap`.
 - Front-end: HTML render phía server + htmx. Không dùng Node, React hay bundler.
 - Không thêm dependency ngoài danh sách trên khi chưa hỏi. Khi đề xuất thêm, nêu lý do và kích thước ảnh hưởng.
 
@@ -44,6 +46,14 @@ docs/
 - Mọi thao tác của admin ghi vào `audit_log`.
 - Không log bí mật: khóa riêng, token đăng ký, mật khẩu, TOTP secret.
 - Truy vấn SQL dùng macro `sqlx::query!`/`query_as!` để kiểm tra lúc biên dịch.
+
+## DB mẫu cho `sqlx::query!`
+
+Macro `sqlx::query!` kiểm tra SQL trên `target/dev.db` (đường dẫn đặt trong `.env`). Clone mới hoặc thêm migration thì chạy trước:
+
+```bash
+cargo xtask dev-db
+```
 
 ## Trước mỗi commit
 

@@ -84,7 +84,7 @@ Server là một binary Rust duy nhất, chứa cả API, web UI và SQLite. Ser
 
 | Cổng | Dành cho | Xác thực |
 | --- | --- | --- |
-| 8443 | Agent kết nối WebSocket vào | mTLS: mỗi máy có chứng chỉ client riêng |
+| 8443 | Agent kết nối WebSocket vào; máy mới gọi `POST /enroll` | mTLS: mỗi máy có chứng chỉ client riêng. Riêng `/enroll` nhận kết nối chưa có chứng chỉ client và xác thực bằng token |
 | 443 | Admin mở trang quản lý | Đăng nhập (tài khoản + mật khẩu + TOTP) |
 
 Các thành phần bên trong:
@@ -139,8 +139,10 @@ Toàn bộ dữ liệu nằm trong một file `fm.db` có 8 bảng, chạy ở c
 | `packages` | `machine_id`, `name`, `version`, `source` (deb/snap) | Thay cả bộ khi inventory đổi; có index theo `name` để tìm máy nào cài gì |
 | `commands` | `id`, `machine_id`, `action`, `params_json`, `status`, `created_by`, `created_at`, `expires_at`, `finished_at`, `exit_code`, `log` | `status`: pending → sent → running → done / failed / expired |
 | `users` | `id`, `username`, `password_hash`, `totp_secret`, `role` | `role`: admin hoặc viewer |
-| `audit_log` | `id`, `ts`, `user_id`, `action`, `target`, `detail` | Chỉ thêm, không sửa, không xóa |
-| `enroll_tokens` | `token_hash`, `expires_at`, `used_by` | Mỗi token dùng được một lần |
+| `audit_log` | `id`, `ts`, `user_id`, `action`, `target`, `detail` | Chỉ thêm, không sửa, không xóa (trigger chặn `UPDATE`/`DELETE`); `user_id` NULL khi thao tác đến từ CLI trên server hoặc từ hệ thống |
+| `enroll_tokens` | `token_hash`, `expires_at`, `used_by` | Mỗi token dùng được một lần; `token_hash` là SHA-256 của phần bí mật |
+
+Thời gian trong mọi bảng lưu dạng Unix giây (`INTEGER`).
 
 Một số truy vấn cần nhanh, được hỗ trợ bằng index:
 
@@ -177,10 +179,19 @@ Server có quyền ra lệnh cho mọi máy, nên chiếm được server là ch
 
 **Đăng ký máy (enrollment):**
 
-1. Admin tạo một token đăng ký trên giao diện. Token dùng một lần và hết hạn sau 24 giờ.
-2. Cài agent bằng `fm-agent enroll --server fm.cba-ops:8443 --token <token>`. Agent tự sinh khóa riêng (ed25519) ngay trên máy và gửi yêu cầu cấp chứng chỉ (CSR) kèm token.
+1. Admin tạo một token đăng ký trên giao diện (trước khi có web UI: `fm-server token create` chạy trong container). Token dùng một lần và hết hạn sau 24 giờ. DB chỉ lưu SHA-256 của phần bí mật.
+2. Cài agent bằng `fm-agent enroll --server fm.cba-ops:8443 --token <token>`. Agent tự sinh khóa riêng (ed25519) ngay trên máy và gửi yêu cầu cấp chứng chỉ (CSR) kèm token tới `POST /enroll` ở cổng 8443.
 3. Server ký chứng chỉ client bằng CA nội bộ của nó, hạn 1 năm. Khóa riêng không bao giờ rời khỏi máy.
 4. Gỡ máy: admin thu hồi trên giao diện. Server xóa fingerprint khỏi bảng `machines` và đóng kết nối ngay.
+
+Chi tiết:
+
+- **Định dạng token**: `<bí mật>.<fingerprint CA>`: 32 ký tự hex (16 byte ngẫu nhiên), dấu chấm, rồi 64 ký tự hex SHA-256 của chứng chỉ CA. Lúc enroll agent chưa có file CA, nên nó chỉ chấp nhận server có chuỗi chứng chỉ chứa đúng CA mang fingerprint này; không khớp thì dừng ở bước bắt tay TLS, trước khi gửi token. Chỉ phần bí mật được gửi lên server.
+- **Kiểm tra token**: xét token, tạo dòng `machines`, ký chứng chỉ và đánh dấu `used_by` trong cùng một transaction. Lỗi ở bất kỳ bước nào thì token vẫn còn nguyên. Agent chỉ nhận mã lỗi chung (403), lý do cụ thể ghi ở log server.
+- **Chứng chỉ client**: server chỉ lấy khóa công khai từ CSR (bắt buộc ed25519); tên (`fm-machine-<id>`), hạn, cờ không phải CA và mục đích `clientAuth` do server tự đặt.
+- **Khóa và chứng chỉ**: mọi khóa đều là ed25519. CA hạn 20 năm, chỉ ký chứng chỉ lá. Chứng chỉ server được cấp lại mỗi lần server khởi động (hạn 1 năm), với tên lấy từ `FM_SERVER_NAMES`.
+- **Trên máy trạm**: `/etc/fm-agent/` chứa `agent.key` (quyền 0600), `agent.crt`, `ca.crt` và `config.toml`. `config.toml` được ghi cuối cùng; có file này nghĩa là đã enroll, và `fm-agent enroll` từ chối chạy lại.
+- **Crypto provider**: rustls dùng `ring` để không phải build `aws-lc-rs`. Từ rustls 0.23.48 provider này bị đánh dấu deprecated vì không hỗ trợ trao đổi khóa hậu lượng tử; chấp nhận được vì cổng chỉ mở trong LAN/VPN.
 
 **Kênh agent – server:**
 
@@ -207,6 +218,7 @@ Server cần 1 vCPU, 512 MB RAM và 5 GB đĩa, chạy trên máy chủ nội b�
 
 - Một service trong Docker Compose, image chứa binary `fm-server` và chạy bằng user không phải root.
 - Dữ liệu, gồm `fm.db` và CA nội bộ, nằm trong volume mount vào `/data`.
+- Cấu hình qua biến môi trường: `FM_DATA_DIR` (mặc định `/data`), `FM_AGENT_LISTEN` (mặc định `0.0.0.0:8443`), `FM_SERVER_NAMES` (tên DNS/IP ghi vào chứng chỉ server, cách nhau bằng dấu phẩy, ví dụ `fm.cba-ops,10.8.0.1`), `RUST_LOG` (mức log).
 
 Lần chạy đầu, server tự tạo CA nội bộ, chứng chỉ cho chính nó, và tài khoản admin đầu tiên (in mật khẩu tạm ra log).
 

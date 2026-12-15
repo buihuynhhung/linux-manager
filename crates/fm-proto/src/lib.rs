@@ -9,7 +9,9 @@
 
 pub mod agent;
 pub mod bounded;
+pub mod enroll;
 mod error;
+pub mod hex;
 pub mod server;
 
 use serde::{Deserialize, Serialize};
@@ -19,6 +21,7 @@ pub use agent::{
     OsInfo, Package, PackageSource, PendingUpdate, ResultStatus,
 };
 pub use bounded::{CpuPct, DelayMin, HeartbeatInterval, LogText, NotifyMessage};
+pub use enroll::{EnrollRequest, EnrollResponse, EnrollToken, Fingerprint, Hostname, TokenSecret};
 pub use error::ProtoError;
 pub use server::{Action, Command, PowerParams, ServerMessage, UpdateMode, UpdateParams, Welcome};
 pub use uuid::Uuid;

@@ -27,4 +27,13 @@ pub enum ProtoError {
 
     #[error("cpu_pct must be a finite number in 0..=100")]
     CpuPctOutOfRange,
+
+    #[error("enroll token is malformed")]
+    InvalidToken,
+
+    #[error("fingerprint must be 64 hex characters")]
+    InvalidFingerprint,
+
+    #[error("hostname must be 1-253 characters of [A-Za-z0-9._-]")]
+    InvalidHostname,
 }
