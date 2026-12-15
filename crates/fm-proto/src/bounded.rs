@@ -137,6 +137,9 @@ impl From<NotifyMessage> for String {
 pub struct HeartbeatInterval(u32);
 
 impl HeartbeatInterval {
+    /// Mặc định 30 giây theo thiết kế.
+    pub const DEFAULT: Self = Self(30);
+
     pub fn new(seconds: u32) -> Result<Self, ProtoError> {
         if (HEARTBEAT_INTERVAL_MIN_S..=HEARTBEAT_INTERVAL_MAX_S).contains(&seconds) {
             Ok(Self(seconds))
@@ -174,6 +177,15 @@ impl CpuPct {
             Ok(Self(pct))
         } else {
             Err(ProtoError::CpuPctOutOfRange)
+        }
+    }
+
+    /// Kẹp về 0–100 (NaN thành 0), dùng ở agent cho số đọc từ hệ thống.
+    pub fn clamped(pct: f32) -> Self {
+        if pct.is_nan() {
+            Self(0.0)
+        } else {
+            Self(pct.clamp(0.0, 100.0))
         }
     }
 

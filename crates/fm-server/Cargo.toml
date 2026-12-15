@@ -26,6 +26,9 @@ tracing-subscriber.workspace = true
 
 [dev-dependencies]
 fm-agent.workspace = true
+# test-util: tokio::time::pause cho test presence.
+tokio = { workspace = true, features = ["test-util"] }
+tokio-tungstenite.workspace = true
 
 [lints]
 workspace = true

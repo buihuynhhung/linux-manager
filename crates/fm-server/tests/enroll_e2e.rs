@@ -4,68 +4,19 @@
 
 mod common;
 
-use std::net::SocketAddr;
 use std::sync::Arc;
 
-use common::{TempDir, now_dt};
+use common::{TempDir, TestServer};
 use fm_agent::config::{AgentConfig, CONFIG_FILE};
-use fm_agent::enroll::{EnrollOptions, enroll};
-use fm_proto::{EnrollToken, Fingerprint, Hostname};
-use fm_server::audit::Actor;
-use fm_server::enroll::create_token;
-use fm_server::gateway::{self, AppState};
-use fm_server::pki::Ca;
-use fm_server::{db, unix_now};
+use fm_agent::enroll::enroll;
+use fm_proto::Fingerprint;
 use rustls::RootCertStore;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
-use sqlx::SqlitePool;
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpStream;
 
-struct Server {
-    addr: SocketAddr,
-    pool: SqlitePool,
-    ca: Arc<Ca>,
-    _dir: TempDir,
-}
-
-async fn start_server() -> Server {
-    let dir = TempDir::new("e2e-server");
-    let ca = Ca::load_or_create(&dir.0.join("ca"), now_dt()).unwrap();
-    let pool = db::open_in_memory().await.unwrap();
-    let tls = gateway::tls_config(&ca, &["127.0.0.1".to_owned()]).unwrap();
-    let ca = Arc::new(ca);
-    let app = gateway::router(AppState {
-        pool: pool.clone(),
-        ca: ca.clone(),
-    });
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(gateway::serve(listener, tls, app));
-    Server {
-        addr,
-        pool,
-        ca,
-        _dir: dir,
-    }
-}
-
-impl Server {
-    async fn token(&self) -> EnrollToken {
-        create_token(&self.pool, &self.ca, Actor::System, unix_now())
-            .await
-            .unwrap()
-            .0
-    }
-
-    fn options(&self, token: EnrollToken, dir: &TempDir) -> EnrollOptions {
-        EnrollOptions {
-            server: self.addr.to_string(),
-            token,
-            config_dir: dir.0.join("etc-fm-agent"),
-            hostname: Hostname::new("ws-e2e".into()).unwrap(),
-        }
-    }
+async fn start_server() -> TestServer {
+    TestServer::start().await
 }
 
 #[tokio::test]

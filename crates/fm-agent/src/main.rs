@@ -2,18 +2,22 @@
 //!
 //! ```text
 //! fm-agent enroll --server <host:port> --token <token> [--config-dir <dir>]
+//! fm-agent run [--config <file>]      chạy service (systemd gọi lệnh này)
 //! ```
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
-use fm_agent::config::DEFAULT_CONFIG_DIR;
+use fm_agent::config::{AgentConfig, CONFIG_FILE, DEFAULT_CONFIG_DIR};
+use fm_agent::connection::{AgentIdentity, Connector, run_forever};
 use fm_agent::enroll::{EnrollOptions, enroll};
+use fm_agent::metrics::SystemMetrics;
 use fm_proto::{EnrollToken, Hostname};
 use tracing_subscriber::EnvFilter;
 
-const USAGE: &str =
-    "usage: fm-agent enroll --server <host:port> --token <token> [--config-dir <dir>]";
+const USAGE: &str = "usage:
+  fm-agent enroll --server <host:port> --token <token> [--config-dir <dir>]
+  fm-agent run [--config <file>]";
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -27,6 +31,7 @@ async fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("enroll") => run_enroll(&args[1..]).await,
+        Some("run") => run_service(&args[1..]).await,
         Some("--version") => {
             println!(
                 "fm-agent {} (protocol v{})",
@@ -35,34 +40,50 @@ async fn main() -> anyhow::Result<()> {
             );
             Ok(())
         }
-        // Chạy service (kết nối, heartbeat) làm ở bước 1.3.
         _ => bail!(USAGE),
     }
+}
+
+/// Đọc các cặp `--flag value`.
+fn parse_flags<'a>(
+    args: &'a [String],
+    allowed: &[&str],
+) -> anyhow::Result<Vec<(&'a str, &'a str)>> {
+    let mut out = Vec::new();
+    let mut it = args.iter();
+    while let Some(flag) = it.next() {
+        if !allowed.contains(&flag.as_str()) {
+            bail!("unknown option {flag}\n{USAGE}");
+        }
+        let value = it
+            .next()
+            .with_context(|| format!("{flag} needs a value\n{USAGE}"))?;
+        out.push((flag.as_str(), value.as_str()));
+    }
+    Ok(out)
+}
+
+fn local_hostname() -> anyhow::Result<Hostname> {
+    let host = sysinfo::System::host_name().context("cannot read hostname")?;
+    Hostname::new(host.clone()).with_context(|| format!("hostname {host:?} is not valid"))
 }
 
 async fn run_enroll(args: &[String]) -> anyhow::Result<()> {
     let mut server = None;
     let mut token = None;
     let mut config_dir = PathBuf::from(DEFAULT_CONFIG_DIR);
-    let mut it = args.iter();
-    while let Some(flag) = it.next() {
-        let value = it
-            .next()
-            .with_context(|| format!("{flag} needs a value\n{USAGE}"))?;
-        match flag.as_str() {
-            "--server" => server = Some(value.clone()),
+    for (flag, value) in parse_flags(args, &["--server", "--token", "--config-dir"])? {
+        match flag {
+            "--server" => server = Some(value.to_owned()),
             "--token" => token = Some(value.parse::<EnrollToken>().context("invalid --token")?),
-            "--config-dir" => config_dir = PathBuf::from(value),
-            _ => bail!("unknown option {flag}\n{USAGE}"),
+            _ => config_dir = PathBuf::from(value),
         }
     }
-    let host = sysinfo::System::host_name().context("cannot read hostname")?;
     let opts = EnrollOptions {
         server: server.with_context(|| format!("missing --server\n{USAGE}"))?,
         token: token.with_context(|| format!("missing --token\n{USAGE}"))?,
         config_dir,
-        hostname: Hostname::new(host.clone())
-            .with_context(|| format!("hostname {host:?} is not valid"))?,
+        hostname: local_hostname()?,
     };
     let machine_id = enroll(&opts).await?;
     println!(
@@ -70,4 +91,27 @@ async fn run_enroll(args: &[String]) -> anyhow::Result<()> {
         opts.config_dir.display()
     );
     Ok(())
+}
+
+async fn run_service(args: &[String]) -> anyhow::Result<()> {
+    let mut config_path = Path::new(DEFAULT_CONFIG_DIR).join(CONFIG_FILE);
+    for (_, value) in parse_flags(args, &["--config"])? {
+        config_path = PathBuf::from(value);
+    }
+    let config = AgentConfig::load(&config_path)?;
+    let connector = Connector::from_config(&config)?;
+    let identity = AgentIdentity {
+        agent_version: env!("CARGO_PKG_VERSION").to_owned(),
+        hostname: local_hostname()?,
+    };
+    let mut metrics = SystemMetrics::new()?;
+    tracing::info!(server = config.server, "fm-agent starting");
+    tokio::select! {
+        () = run_forever(&connector, &identity, &mut metrics) => Ok(()),
+        res = tokio::signal::ctrl_c() => {
+            res?;
+            tracing::info!("stopping");
+            Ok(())
+        }
+    }
 }

@@ -6,6 +6,8 @@ pub mod db;
 pub mod enroll;
 pub mod gateway;
 pub mod pki;
+pub mod presence;
+pub mod state;
 
 /// Crypto provider cho rustls: dùng ring (đã chọn để không phải build aws-lc-rs).
 /// Từ rustls 0.23.48 provider này bị đánh dấu deprecated vì không có trao đổi

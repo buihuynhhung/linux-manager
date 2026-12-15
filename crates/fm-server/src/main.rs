@@ -48,10 +48,10 @@ async fn open(config: &Config) -> anyhow::Result<(sqlx::SqlitePool, Ca)> {
 async fn serve(config: Config) -> anyhow::Result<()> {
     let (pool, ca) = open(&config).await?;
     let tls = gateway::tls_config(&ca, &config.server_names)?;
-    let app = gateway::router(AppState {
-        pool,
-        ca: Arc::new(ca),
-    });
+    let state = AppState::new(pool, Arc::new(ca));
+    // Vừa khởi động thì chưa máy nào có kết nối.
+    state.store.reset_all_offline().await?;
+    let app = gateway::router(state);
     let listener = TcpListener::bind(config.agent_listen)
         .await
         .with_context(|| format!("bind {}", config.agent_listen))?;
@@ -59,11 +59,30 @@ async fn serve(config: Config) -> anyhow::Result<()> {
 
     tokio::select! {
         res = gateway::serve(listener, tls, app) => res,
-        res = tokio::signal::ctrl_c() => {
+        res = shutdown_signal() => {
             res?;
             tracing::info!("shutting down");
             Ok(())
         }
+    }
+}
+
+/// Ctrl-C, hoặc SIGTERM khi `docker stop`.
+async fn shutdown_signal() -> anyhow::Result<()> {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut term = signal(SignalKind::terminate())?;
+        tokio::select! {
+            res = tokio::signal::ctrl_c() => res?,
+            _ = term.recv() => {}
+        }
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        tokio::signal::ctrl_c().await?;
+        Ok(())
     }
 }
 

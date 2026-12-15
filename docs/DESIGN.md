@@ -72,11 +72,11 @@ Agent làm năm việc:
 | Gói snap | `/run/snapd.socket` (REST) | `hyper` qua Unix socket |
 | Bản cập nhật đang chờ | `apt list --upgradable` | tiến trình con, chạy sau `apt-get update` |
 | Cần khởi động lại | `/var/run/reboot-required` | kiểm tra file tồn tại |
-| Người đang đăng nhập | `loginctl` / utmp | `utmpx` |
+| Người đang đăng nhập | `/var/run/utmp` | tự parse bản ghi `USER_PROCESS` (bố cục glibc 384 byte), không thêm crate |
 
 Các crate chính: `tokio` (async runtime), `tokio-tungstenite` + `rustls` (WebSocket qua TLS), `serde` + `serde_json` (đóng gói tin nhắn), `sysinfo`, `tracing` (ghi log ra journald).
 
-Cấu hình nằm ở `/etc/fm-agent/config.toml`, chỉ gồm địa chỉ server và đường dẫn chứng chỉ. Binary build cho `x86_64-unknown-linux-musl` để chạy được trên mọi bản Ubuntu mà không phụ thuộc phiên bản glibc.
+Cấu hình nằm ở `/etc/fm-agent/config.toml`, chỉ gồm địa chỉ server và đường dẫn chứng chỉ. Service chạy bằng `fm-agent run` (đọc file cấu hình đó; `--config` để chỉ file khác). Binary build cho `x86_64-unknown-linux-musl` để chạy được trên mọi bản Ubuntu mà không phụ thuộc phiên bản glibc.
 
 ## Server và Web UI (`fm-server`)
 
@@ -90,7 +90,13 @@ Server là một binary Rust duy nhất, chứa cả API, web UI và SQLite. Ser
 Các thành phần bên trong:
 
 - **Gateway agent**: nhận WebSocket, xác định máy theo chứng chỉ client, và giữ danh sách các kết nối đang mở trong RAM.
-- **Bộ quản lý presence**: máy đang có kết nối thì online. Quá 90 giây không có heartbeat thì đánh dấu offline và đóng kết nối.
+- **Bộ quản lý presence**: máy đang có kết nối thì online. Quá 90 giây không có heartbeat thì đánh dấu offline và đóng kết nối. Chi tiết:
+  - Agent mở WebSocket ở `wss://<server>:8443/agent`. Kết nối phải có chứng chỉ client (không có thì trả 401), và fingerprint phải có trong `machines` (đã thu hồi thì trả 403).
+  - Agent phải gửi `hello` trong 10 giây; server đáp `welcome` rồi mới đánh dấu online và cập nhật `hostname`, `agent_version`, `last_seen`.
+  - Chỉ `heartbeat` mới đặt lại đồng hồ 90 giây; mỗi heartbeat ghi đè `machine_state` và cập nhật `last_seen`.
+  - Mỗi máy giữ tối đa một kết nối. Kết nối mới (ví dụ nối lại sau khi rớt VPN) đẩy kết nối cũ ra; kết nối cũ đóng mà không đánh dấu offline.
+  - Khung sai giao thức, sai phiên bản hoặc tham số ngoài phạm vi thì đóng kết nối. Mỗi khung tối đa 8 MiB.
+  - Khi server khởi động, mọi máy được đặt về offline vì chưa có kết nối nào.
 - **Hàng đợi lệnh**: lệnh admin tạo ra được ghi vào SQLite trước rồi mới gửi xuống máy. Máy đang offline thì lệnh chờ, và được gửi khi máy kết nối lại, trừ khi đã quá hạn.
 - **API cho web**: REST JSON để lấy danh sách máy, chi tiết máy, tạo lệnh và xem lịch sử. Dùng Server-Sent Events để đẩy thay đổi lên trình duyệt ngay, không phải tải lại trang.
 - **Web UI**: HTML render phía server, thêm htmx cho phần tương tác. Toàn bộ được nhúng vào binary bằng `rust-embed`, không cần Node khi build hay chạy.
@@ -134,7 +140,7 @@ Toàn bộ dữ liệu nằm trong một file `fm.db` có 8 bảng, chạy ở c
 | Bảng | Cột chính | Ghi chú |
 | --- | --- | --- |
 | `machines` | `id`, `hostname`, `cert_fingerprint`, `tags`, `enrolled_at`, `last_seen`, `online`, `agent_version` | Mỗi máy một dòng |
-| `machine_state` | `machine_id`, `cpu_pct`, `mem_used`, `disk_json`, `uptime`, `ip`, `logged_user`, `updated_at` | Ghi đè sau mỗi heartbeat |
+| `machine_state` | `machine_id`, `cpu_pct`, `mem_used`, `mem_total`, `disk_json`, `uptime`, `ips_json`, `logged_users_json`, `updated_at` | Ghi đè sau mỗi heartbeat; `ips_json` và `logged_users_json` là mảng JSON vì một máy có nhiều IP và nhiều người đăng nhập |
 | `inventory` | `machine_id`, `hash`, `hw_json`, `os_json`, `updates_count`, `security_updates`, `reboot_required`, `collected_at` | Ghi đè khi hash thay đổi |
 | `packages` | `machine_id`, `name`, `version`, `source` (deb/snap) | Thay cả bộ khi inventory đổi; có index theo `name` để tìm máy nào cài gì |
 | `commands` | `id`, `machine_id`, `action`, `params_json`, `status`, `created_by`, `created_at`, `expires_at`, `finished_at`, `exit_code`, `log` | `status`: pending → sent → running → done / failed / expired |

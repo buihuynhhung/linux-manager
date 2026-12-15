@@ -1,18 +1,19 @@
 //! Gateway cho agent ở cổng 8443: TLS 1.3, chứng chỉ client ký bởi CA nội bộ.
 //!
 //! Kết nối không có chứng chỉ client vẫn được chấp nhận ở tầng TLS để máy
-//! mới gọi được `POST /enroll`; mọi đường khác (WebSocket, bước 1.3) sẽ
-//! bắt buộc có chứng chỉ client.
+//! mới gọi được `POST /enroll`. WebSocket `/agent` bắt buộc có chứng chỉ
+//! client, và máy được xác định theo fingerprint của chứng chỉ đó.
 
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::post;
-use axum::{Json, Router};
-use fm_proto::{EnrollRequest, EnrollResponse};
+use axum::routing::{get, post};
+use axum::{Extension, Json, Router};
+use fm_proto::{AgentFrame, EnrollRequest, EnrollResponse, Fingerprint, ServerFrame};
 use hyper_util::rt::TokioIo;
 use hyper_util::service::TowerToHyperService;
 use rustls::RootCertStore;
@@ -22,18 +23,41 @@ use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
 
 use crate::enroll::{self, EnrollError};
-use crate::pki::Ca;
+use crate::pki::{self, Ca};
+use crate::presence::{self, PresenceConfig, Registry, Transport};
+use crate::state::SqliteStore;
 use crate::unix_now;
 
 /// Giới hạn thân yêu cầu `/enroll` (CSR ed25519 chỉ vài trăm byte).
 const ENROLL_BODY_LIMIT: usize = 16 * 1024;
+/// Giới hạn một khung WebSocket; inventory có vài nghìn gói vẫn dưới mức này.
+const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Clone)]
 pub struct AppState {
     pub pool: SqlitePool,
     pub ca: Arc<Ca>,
+    pub store: SqliteStore,
+    pub registry: Registry,
+    pub presence: PresenceConfig,
 }
+
+impl AppState {
+    pub fn new(pool: SqlitePool, ca: Arc<Ca>) -> Self {
+        Self {
+            store: SqliteStore::new(pool.clone()),
+            pool,
+            ca,
+            registry: Registry::default(),
+            presence: PresenceConfig::default(),
+        }
+    }
+}
+
+/// Fingerprint chứng chỉ client của kết nối TLS hiện tại (nếu có).
+#[derive(Debug, Clone, Copy)]
+pub struct PeerCert(pub Option<Fingerprint>);
 
 pub fn tls_config(ca: &Ca, server_names: &[String]) -> anyhow::Result<Arc<rustls::ServerConfig>> {
     let provider = crate::crypto_provider();
@@ -53,9 +77,74 @@ pub fn tls_config(ca: &Ca, server_names: &[String]) -> anyhow::Result<Arc<rustls
 
 pub fn router(state: AppState) -> Router {
     Router::new()
-        .route("/enroll", post(enroll_handler))
-        .layer(DefaultBodyLimit::max(ENROLL_BODY_LIMIT))
+        .route(
+            "/enroll",
+            post(enroll_handler).layer(DefaultBodyLimit::max(ENROLL_BODY_LIMIT)),
+        )
+        .route("/agent", get(agent_ws))
         .with_state(state)
+}
+
+async fn agent_ws(
+    State(state): State<AppState>,
+    Extension(peer): Extension<PeerCert>,
+    ws: WebSocketUpgrade,
+) -> Response {
+    let Some(fp) = peer.0 else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    let machine_id = match state.store.machine_by_fingerprint(&fp).await {
+        Ok(Some(id)) => id,
+        Ok(None) => {
+            // Chứng chỉ hợp lệ nhưng máy đã bị thu hồi.
+            tracing::warn!(fingerprint = %fp, "unknown or revoked client certificate");
+            return StatusCode::FORBIDDEN.into_response();
+        }
+        Err(err) => {
+            tracing::error!(error = %err, "machine lookup failed");
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+    };
+    ws.max_message_size(MAX_FRAME_BYTES)
+        .on_upgrade(move |socket| async move {
+            presence::run_session(
+                machine_id,
+                WsTransport(socket),
+                &state.store,
+                &state.registry,
+                &state.presence,
+            )
+            .await;
+        })
+}
+
+struct WsTransport(WebSocket);
+
+impl Transport for WsTransport {
+    async fn recv(&mut self) -> Option<anyhow::Result<AgentFrame>> {
+        loop {
+            return match self.0.recv().await? {
+                Err(err) => Some(Err(err.into())),
+                Ok(Message::Text(text)) => {
+                    Some(serde_json::from_str(text.as_str()).map_err(Into::into))
+                }
+                Ok(Message::Binary(_)) => Some(Err(anyhow::anyhow!("binary frames are not used"))),
+                Ok(Message::Close(_)) => None,
+                // axum tự trả lời ping.
+                Ok(Message::Ping(_) | Message::Pong(_)) => continue,
+            };
+        }
+    }
+
+    async fn send(&mut self, frame: &ServerFrame) -> anyhow::Result<()> {
+        let text = serde_json::to_string(frame)?;
+        self.0.send(Message::Text(text.into())).await?;
+        Ok(())
+    }
+
+    async fn close(&mut self) {
+        let _ = self.0.send(Message::Close(None)).await;
+    }
 }
 
 async fn enroll_handler(
@@ -120,7 +209,14 @@ pub async fn serve(
                     return;
                 }
             };
-            let service = TowerToHyperService::new(app);
+            let peer_cert = PeerCert(
+                tls.get_ref()
+                    .1
+                    .peer_certificates()
+                    .and_then(|certs| certs.first())
+                    .map(|cert| pki::fingerprint(cert)),
+            );
+            let service = TowerToHyperService::new(app.layer(Extension(peer_cert)));
             if let Err(err) = hyper::server::conn::http1::Builder::new()
                 .serve_connection(TokioIo::new(tls), service)
                 .with_upgrades()

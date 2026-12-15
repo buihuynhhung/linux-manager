@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::bounded::{CpuPct, LogText};
+use crate::enroll::Hostname;
 
 /// Mọi tin nhắn agent gửi lên server. Trường `type` chọn biến thể.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -23,7 +24,7 @@ pub enum AgentMessage {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hello {
     pub agent_version: String,
-    pub hostname: String,
+    pub hostname: Hostname,
     /// Hash của inventory gần nhất đã gửi; `None` nếu chưa từng gửi.
     pub inventory_hash: Option<String>,
 }

@@ -64,7 +64,7 @@ fn power(delay: u8, message: &str) -> PowerParams {
 fn hello() {
     let json = agent(AgentMessage::Hello(Hello {
         agent_version: "0.1.0".into(),
-        hostname: "ws-ketoan-01".into(),
+        hostname: Hostname::new("ws-ketoan-01".into()).unwrap(),
         inventory_hash: Some("sha256:abcd".into()),
     }));
     assert_eq!(json["type"], "hello");
@@ -73,7 +73,7 @@ fn hello() {
     // Lần đầu chưa có inventory.
     agent(AgentMessage::Hello(Hello {
         agent_version: "0.1.0".into(),
-        hostname: "ws-new".into(),
+        hostname: Hostname::new("ws-new".into()).unwrap(),
         inventory_hash: None,
     }));
 }
@@ -275,7 +275,7 @@ fn parses_hand_written_wire_format() {
         frame.msg,
         AgentMessage::Hello(Hello {
             agent_version: "0.1.0".into(),
-            hostname: "ws1".into(),
+            hostname: Hostname::new("ws1".into()).unwrap(),
             inventory_hash: None,
         })
     );

@@ -77,7 +77,7 @@ pub async fn enroll(opts: &EnrollOptions) -> anyhow::Result<i64> {
 }
 
 /// Tách `host:port`, chấp nhận IPv6 trong ngoặc vuông.
-fn split_host_port(server: &str) -> anyhow::Result<(&str, u16)> {
+pub(crate) fn split_host_port(server: &str) -> anyhow::Result<(&str, u16)> {
     let (host, port) = server
         .rsplit_once(':')
         .with_context(|| format!("server must be host:port, got {server:?}"))?;
