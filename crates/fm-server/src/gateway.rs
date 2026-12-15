@@ -82,6 +82,8 @@ pub fn router(state: AppState) -> Router {
             post(enroll_handler).layer(DefaultBodyLimit::max(ENROLL_BODY_LIMIT)),
         )
         .route("/agent", get(agent_ws))
+        // Cho `fm-server healthcheck` (healthcheck của Docker Compose).
+        .route("/healthz", get(|| async { "ok" }))
         .with_state(state)
 }
 

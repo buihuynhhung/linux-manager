@@ -6,6 +6,7 @@ pub mod config;
 pub mod db;
 pub mod enroll;
 pub mod gateway;
+pub mod healthcheck;
 pub mod pki;
 pub mod presence;
 pub mod state;

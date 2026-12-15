@@ -1,0 +1,52 @@
+# syntax=docker/dockerfile:1
+#
+# Image cho fm-server: binary tĩnh (musl) trên nền `scratch`, chạy bằng user
+# 10001 (không phải root), dữ liệu trong volume /data.
+#
+#   docker build -f deploy/Dockerfile.server -t fm-server .
+#
+# Build gói .deb của agent (binary tĩnh musl) mà không cần cài Rust:
+#
+#   docker build -f deploy/Dockerfile.server --target agent-deb --output dist .
+
+# ---- build ---------------------------------------------------------------
+# Trên Alpine, Rust mặc định nhắm x86_64-unknown-linux-musl và link tĩnh.
+FROM rust:1-alpine AS builder
+# binutils: cargo-deb dùng `strip`.
+RUN apk add --no-cache musl-dev binutils
+WORKDIR /src
+COPY . .
+# DB mẫu cho macro sqlx::query! (đường dẫn trong .env), rồi build server.
+# Cache registry và target giữa các lần build; binary phải copy ra trong cùng
+# bước vì thư mục cache không nằm trong layer.
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/src/target \
+    cargo xtask dev-db \
+    && cargo build --release --locked -p fm-server \
+    && mkdir -p /out/data \
+    && cp target/release/fm-server /out/fm-server
+
+# ---- gói .deb của agent (chỉ build khi chọn --target agent-deb) ------------
+FROM builder AS agent-deb-build
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/src/target \
+    cargo install cargo-deb --locked --version 3.8.0 \
+    && cargo xtask dev-db \
+    && cargo deb -p fm-agent --locked --output /out/deb/
+
+FROM scratch AS agent-deb
+COPY --from=agent-deb-build /out/deb/ /
+
+# ---- image chạy server -----------------------------------------------------
+FROM scratch
+COPY --from=builder /out/fm-server /fm-server
+# /data thuộc user 10001: volume mới tạo từ image giữ quyền này.
+COPY --from=builder --chown=10001:10001 /out/data /data
+USER 10001:10001
+ENV FM_DATA_DIR=/data
+VOLUME ["/data"]
+EXPOSE 443 8443
+HEALTHCHECK --interval=30s --timeout=10s --start-period=20s --retries=3 \
+    CMD ["/fm-server", "healthcheck"]
+ENTRYPOINT ["/fm-server"]
+CMD ["serve"]

@@ -27,6 +27,7 @@ totp-rs.workspace = true
 qrcodegen.workspace = true
 serde.workspace = true
 futures-util.workspace = true
+http-body-util.workspace = true
 sqlx.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
@@ -36,7 +37,6 @@ fm-agent.workspace = true
 # test-util: tokio::time::pause cho test presence.
 tokio = { workspace = true, features = ["test-util"] }
 tokio-tungstenite.workspace = true
-http-body-util.workspace = true
 
 [lints]
 workspace = true

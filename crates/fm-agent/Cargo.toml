@@ -32,3 +32,30 @@ tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true
+
+# Gói .deb: `cargo deb -p fm-agent --target x86_64-unknown-linux-musl`
+# (hoặc dùng stage agent-deb trong deploy/Dockerfile.server).
+[package.metadata.deb]
+name = "fm-agent"
+maintainer = "fleet-manager <noreply@example.invalid>"
+copyright = "Internal use only"
+extended-description = """\
+Agent của fleet-manager: giữ kết nối mTLS tới fm-server, gửi heartbeat và \
+inventory, và chỉ thực thi 4 action cố định (refresh, update, reboot, shutdown). \
+Sau khi cài: fm-agent enroll --server <host>:8443 --token <token>, rồi \
+systemctl start fm-agent."""
+section = "admin"
+priority = "optional"
+# Binary tĩnh (musl): không phụ thuộc thư viện hệ thống.
+depends = ""
+assets = [
+    ["target/release/fm-agent", "usr/bin/", "755"],
+    ["../../README.md", "usr/share/doc/fm-agent/README.md", "644"],
+]
+
+[package.metadata.deb.systemd-units]
+unit-scripts = "../../deploy"
+unit-name = "fm-agent"
+# Bật lúc khởi động máy; chỉ thực sự chạy sau khi enroll (ConditionPathExists).
+enable = true
+start = false

@@ -3,6 +3,7 @@
 //! ```text
 //! fm-server [serve]        chạy server
 //! fm-server token create   tạo token đăng ký máy (dùng một lần, hạn 24 giờ)
+//! fm-server healthcheck    kiểm tra server đang chạy (healthcheck của Docker)
 //! ```
 
 use std::sync::Arc;
@@ -17,7 +18,7 @@ use fm_server::{auth, db, enroll, unix_now};
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
 
-const USAGE: &str = "usage: fm-server [serve] | fm-server token create";
+const USAGE: &str = "usage: fm-server [serve] | fm-server token create | fm-server healthcheck";
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -34,6 +35,7 @@ async fn main() -> anyhow::Result<()> {
     match args.as_slice() {
         [] | ["serve"] => serve(config).await,
         ["token", "create"] => token_create(config).await,
+        ["healthcheck"] => fm_server::healthcheck::run(&config).await,
         _ => bail!(USAGE),
     }
 }

@@ -1,0 +1,55 @@
+# fm-server trong Docker Compose.
+#
+#   cd deploy
+#   echo 'FM_SERVER_NAMES=fm.cba-ops,10.8.0.1' > .env   # tên/IP agent và trình duyệt dùng
+#   docker compose up -d --build
+#   docker compose logs fm-server | grep temporary_password   # mật khẩu tạm của admin (lần đầu)
+#
+# Chỉ mở cổng cho LAN và dải VPN: chặn từ WAN trên firewall, hoặc gắn cổng vào
+# đúng IP nội bộ, ví dụ "10.8.0.1:443:443".
+
+services:
+  fm-server:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.server
+    image: fm-server:latest
+    restart: unless-stopped
+    ports:
+      - "443:443"
+      - "8443:8443"
+    environment:
+      FM_SERVER_NAMES: ${FM_SERVER_NAMES:?đặt FM_SERVER_NAMES trong deploy/.env, ví dụ fm.cba-ops,10.8.0.1}
+      FM_WEB_LISTEN: 0.0.0.0:443
+      FM_AGENT_LISTEN: 0.0.0.0:8443
+      RUST_LOG: ${RUST_LOG:-info}
+      # Chứng chỉ của công ty cho cổng 443 (tùy chọn; bỏ trống thì dùng CA web
+      # nội bộ /data/ca/web-ca.crt). Mount file vào /certs ở mục volumes.
+      # FM_WEB_CERT: /certs/fullchain.pem
+      # FM_WEB_KEY: /certs/privkey.pem
+    volumes:
+      - fm-data:/data
+      # - ./certs:/certs:ro
+    # Filesystem của container chỉ đọc, trừ volume /data và /tmp (SQLite có thể
+    # cần file tạm).
+    read_only: true
+    tmpfs:
+      - /tmp
+    user: "10001:10001"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    # User không phải root vẫn mở được cổng 443 trong container.
+    sysctls:
+      net.ipv4.ip_unprivileged_port_start: 0
+    healthcheck:
+      test: ["CMD", "/fm-server", "healthcheck"]
+      interval: 30s
+      timeout: 10s
+      start_period: 20s
+      retries: 3
+
+volumes:
+  # Chứa fm.db và ca/. Backup thư mục ca/ riêng: mất CA thì phải đăng ký lại mọi máy.
+  fm-data:

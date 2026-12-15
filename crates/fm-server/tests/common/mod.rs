@@ -52,7 +52,7 @@ pub struct TestServer {
     pub pool: SqlitePool,
     pub ca: Arc<Ca>,
     pub state: AppState,
-    _dir: TempDir,
+    pub dir: TempDir,
 }
 
 impl TestServer {
@@ -80,7 +80,7 @@ impl TestServer {
             pool,
             ca,
             state,
-            _dir: dir,
+            dir,
         }
     }
 

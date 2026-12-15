@@ -15,7 +15,7 @@ Thiết kế đầy đủ: [docs/DESIGN.md](docs/DESIGN.md).
 | Kết nối mTLS, heartbeat 30 giây, online/offline (timeout 90 giây) | ✅ |
 | Inventory: phần cứng, hệ điều hành, mạng, gói deb/snap, bản cập nhật đang chờ, cần khởi động lại | ✅ |
 | Web UI: đăng nhập mật khẩu + TOTP, danh sách máy, chi tiết máy, cập nhật trực tiếp qua SSE | ✅ |
-| Docker Compose, unit systemd, gói `.deb` | ⏳ bước 1.6 |
+| Docker Compose, unit systemd, gói `.deb` | ✅ |
 | Lệnh `refresh` / `update` / `reboot` / `shutdown`, hàng đợi lệnh, lịch sử | ⏳ giai đoạn 2 |
 | Thao tác hàng loạt, tag, tìm máy theo phần mềm, vai trò viewer, tự cập nhật agent | ⏳ giai đoạn 3 |
 
@@ -36,6 +36,7 @@ Agent chỉ thực thi 4 action cố định ở trên; không có đường nà
 | `crates/fm-proto` | Kiểu tin nhắn agent ↔ server (serde), kiểm tra phạm vi ngay khi deserialize |
 | `crates/fm-agent` | Agent: enroll, kết nối, heartbeat, thu thập inventory |
 | `crates/fm-server` | Server: CA, enrollment, gateway, presence, web UI (askama + htmx), migration sqlx |
+| `deploy` | Dockerfile, docker-compose, unit systemd của agent |
 | `xtask` | Việc phụ cho dev (`cargo xtask dev-db`) |
 | `docs` | Thiết kế và các bước phát triển |
 
@@ -50,9 +51,45 @@ cargo xtask dev-db
 cargo build --release
 ```
 
-Bản phát hành nhắm `x86_64-unknown-linux-musl` (build bằng `cross` hoặc `cargo-zigbuild`) để agent chạy được trên mọi bản Ubuntu.
+Bản phát hành là binary tĩnh `x86_64-unknown-linux-musl`, build trong Docker (không cần cài Rust):
 
-## Chạy thử
+```bash
+# Image server
+docker build -f deploy/Dockerfile.server -t fm-server .
+
+# Gói .deb của agent, ra thư mục dist/
+docker build -f deploy/Dockerfile.server --target agent-deb --output dist .
+```
+
+Trên máy Linux có Rust và `cargo-deb`: `cargo deb -p fm-agent --target x86_64-unknown-linux-musl`.
+
+## Triển khai
+
+### Server (Docker Compose)
+
+```bash
+cd deploy
+echo 'FM_SERVER_NAMES=fm.cba-ops,10.8.0.1' > .env   # tên/IP mà agent và trình duyệt dùng
+docker compose up -d --build
+docker compose logs fm-server | grep temporary_password  # mật khẩu tạm của admin, lần đầu
+docker compose cp fm-server:/data/ca/web-ca.crt .       # import vào trình duyệt
+docker compose exec fm-server /fm-server token create   # token đăng ký máy
+```
+
+Container chạy bằng user 10001, filesystem chỉ đọc trừ volume `/data`, healthcheck là `fm-server healthcheck`. Chỉ mở cổng 443 và 8443 cho LAN và dải VPN.
+
+### Agent (gói .deb)
+
+```bash
+sudo apt install ./fm-agent_0.1.0-1_amd64.deb
+sudo fm-agent enroll --server fm.cba-ops:8443 --token <token>
+sudo systemctl start fm-agent
+journalctl -u fm-agent -f
+```
+
+Service được bật sẵn nhưng chỉ chạy khi đã có `/etc/fm-agent/config.toml`, nên khởi động lại máy sau khi enroll là agent tự chạy.
+
+## Chạy thử khi phát triển
 
 ### Server
 

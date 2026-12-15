@@ -1,0 +1,33 @@
+[Unit]
+Description=Fleet-manager agent
+Documentation=file:///usr/share/doc/fm-agent/README.md
+Wants=network-online.target
+After=network-online.target
+# Chưa enroll thì chưa chạy (tránh khởi động lại liên tục); sau
+# `fm-agent enroll` chạy `systemctl start fm-agent`.
+ConditionPathExists=/etc/fm-agent/config.toml
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/fm-agent run
+Restart=always
+RestartSec=5
+# Chạy bằng root: các action ở giai đoạn 2 cần apt, systemctl reboot/poweroff.
+User=root
+# Thư mục trạng thái /var/lib/fm-agent (done.log chống chạy lặp lệnh).
+StateDirectory=fm-agent
+StateDirectoryMode=0700
+Environment=RUST_LOG=info
+# Log ra journald (`journalctl -u fm-agent`).
+StandardOutput=journal
+StandardError=journal
+# Giới hạn vừa phải: không chặn ghi /usr, /etc (apt cần) và /home, /run/user
+# (notify-send tới phiên desktop của người dùng ở giai đoạn 2).
+PrivateTmp=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

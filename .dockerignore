@@ -1,0 +1,9 @@
+target
+.git
+.claude
+dist
+data
+deploy/.env
+**/*.db
+**/*.db-wal
+**/*.db-shm

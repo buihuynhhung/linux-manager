@@ -147,6 +147,9 @@ async fn static_file(axum::extract::Path(path): axum::extract::Path<String>) -> 
 
 /// Chống CSRF thêm một lớp ngoài cookie `SameSite=Strict`: yêu cầu thay đổi
 /// dữ liệu có header `Origin` thì Origin phải trùng với `Host`.
+/// Thân yêu cầu tối đa đọc bỏ khi từ chối (form đăng nhập, đăng xuất rất nhỏ).
+const DRAIN_LIMIT: usize = 64 * 1024;
+
 async fn check_origin(req: Request, next: Next) -> Response {
     if req.method() != Method::GET && req.method() != Method::HEAD {
         let origin = req
@@ -164,6 +167,10 @@ async fn check_origin(req: Request, next: Next) -> Response {
                 .or_else(|| origin.strip_prefix("http://"));
             if origin_host.is_none() || origin_host != host {
                 tracing::warn!(origin, ?host, "cross-origin request refused");
+                // Đọc hết thân yêu cầu (có giới hạn) trước khi trả lời: đóng kết
+                // nối khi còn dữ liệu chưa đọc làm TCP gửi RST, client có thể
+                // mất luôn câu trả lời 403.
+                let _ = axum::body::to_bytes(req.into_body(), DRAIN_LIMIT).await;
                 return StatusCode::FORBIDDEN.into_response();
             }
         }

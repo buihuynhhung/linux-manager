@@ -240,7 +240,9 @@ Server cần 1 vCPU, 512 MB RAM và 5 GB đĩa, chạy trên máy chủ nội b�
 
 **Server** — chạy trong Docker Compose:
 
-- Một service trong Docker Compose, image chứa binary `fm-server` và chạy bằng user không phải root.
+- Một service trong Docker Compose (`deploy/docker-compose.yml`). Image (`deploy/Dockerfile.server`) build nhiều tầng: binary tĩnh musl đặt trên nền `scratch`, không có shell hay trình quản lý gói, chạy bằng user 10001.
+- Container chạy với filesystem chỉ đọc (`read_only: true`, chỉ `/data` và `/tmp` ghi được), bỏ mọi capability, `no-new-privileges`. Để user không phải root mở được cổng 443 trong container, compose đặt `net.ipv4.ip_unprivileged_port_start=0`.
+- `FM_SERVER_NAMES` bắt buộc đặt trong `deploy/.env` (compose báo lỗi nếu thiếu).
 - Dữ liệu, gồm `fm.db` và CA nội bộ, nằm trong volume mount vào `/data`.
 - Cấu hình qua biến môi trường: `FM_DATA_DIR` (mặc định `/data`), `FM_AGENT_LISTEN` (mặc định `0.0.0.0:8443`), `FM_WEB_LISTEN` (mặc định `0.0.0.0:443`), `FM_WEB_CERT` và `FM_WEB_KEY` (tùy chọn, file PEM chứng chỉ và khóa của công ty cho cổng 443; không đặt thì dùng CA web nội bộ), `FM_SERVER_NAMES` (tên DNS/IP ghi vào chứng chỉ server, cách nhau bằng dấu phẩy, ví dụ `fm.cba-ops,10.8.0.1`), `RUST_LOG` (mức log).
 
@@ -248,20 +250,21 @@ Lần chạy đầu, server tự tạo hai CA nội bộ (kênh agent và trang 
 
 **Agent**:
 
-- Phát hành dưới dạng gói `.deb` (build bằng `cargo-deb`), kèm unit systemd.
-- Cài hàng loạt bằng một script ngắn hoặc Ansible: `apt install ./fm-agent.deb && fm-agent enroll ...`.
+- Phát hành dưới dạng gói `.deb` (build bằng `cargo-deb`, cấu hình trong `crates/fm-agent/Cargo.toml`), kèm unit systemd `deploy/fm-agent.service`. Binary tĩnh musl nên gói không phụ thuộc thư viện nào và cài được trên mọi bản Ubuntu.
+- Unit được bật sẵn nhưng có `ConditionPathExists=/etc/fm-agent/config.toml`: trước khi enroll, service không chạy (không khởi động lại liên tục). Sau `fm-agent enroll` chạy `systemctl start fm-agent`. Service chạy bằng root, `Restart=always`, có `/var/lib/fm-agent` (`StateDirectory`) cho giai đoạn 2, log vào journald.
+- Cài hàng loạt bằng một script ngắn hoặc Ansible: `apt install ./fm-agent.deb && fm-agent enroll ... && systemctl start fm-agent`.
 - Cập nhật agent: server phát gói `.deb` mới, agent tải về, kiểm tra chữ ký rồi tự cài. Phần này làm ở giai đoạn 3.
 
 **Backup và giám sát:**
 
 - Chạy `sqlite3 fm.db ".backup"` mỗi đêm qua systemd timer trên host, giữ 14 bản. Cách khác là dùng `litestream` để sao chép liên tục sang một nơi khác.
 - Thư mục CA (`/data/ca/` trong volume) phải backup riêng và cất ở nơi an toàn. Mất CA thì phải đăng ký lại toàn bộ máy.
-- Server mở `/healthz` để giám sát từ bên ngoài (dùng làm healthcheck của Compose), và ghi log ra stdout.
+- Server mở `/healthz` ở cả cổng 8443 và 443 để giám sát từ bên ngoài, và ghi log ra stdout. Image không có curl nên healthcheck của Compose là lệnh `fm-server healthcheck`: gọi `GET /healthz` trên cổng agent qua TLS (xác minh bằng `ca/ca.crt` với tên đầu tiên trong `FM_SERVER_NAMES`) và thử mở kết nối tới cổng 443.
 
 **Build:**
 
 - Một workspace Cargo gồm 3 crate: `fm-proto` (các kiểu tin nhắn dùng chung), `fm-agent`, `fm-server`.
-- Build target `x86_64-unknown-linux-musl` bằng `cross` hoặc `cargo-zigbuild`, cấu hình `opt-level="z"`, `lto = true`, `strip = true`.
+- Build target `x86_64-unknown-linux-musl`. Bản phát hành build trong Docker trên image `rust:1-alpine` (musl là target mặc định ở đó, không cần `cross` hay `cargo-zigbuild`): `docker build -f deploy/Dockerfile.server .` ra image server, thêm `--target agent-deb --output dist` ra gói `.deb` của agent. Cấu hình `opt-level="z"`, `lto = true`, `strip = true`.
 - Dự kiến kích thước: agent khoảng 5 MB, server khoảng 15 MB.
 
 ## Lộ trình
