@@ -17,8 +17,8 @@ pub mod server;
 use serde::{Deserialize, Serialize};
 
 pub use agent::{
-    AgentMessage, CmdAck, CmdResult, DiskUsage, Hardware, Heartbeat, Hello, Inventory, NetIface,
-    OsInfo, Package, PackageSource, PendingUpdate, ResultStatus,
+    AgentMessage, CmdAck, CmdResult, DiskUsage, Hardware, Heartbeat, Hello, Inventory,
+    InventoryHash, NetIface, OsInfo, Package, PackageSource, PendingUpdate, ResultStatus,
 };
 pub use bounded::{CpuPct, DelayMin, HeartbeatInterval, LogText, NotifyMessage};
 pub use enroll::{EnrollRequest, EnrollResponse, EnrollToken, Fingerprint, Hostname, TokenSecret};

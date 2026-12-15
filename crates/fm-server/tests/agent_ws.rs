@@ -12,8 +12,12 @@ use common::{TempDir, TestServer};
 use fm_agent::config::{AgentConfig, CONFIG_FILE};
 use fm_agent::connection::{AgentIdentity, Connector, run_forever};
 use fm_agent::enroll::enroll;
+use fm_agent::inventory::{Collect, InventoryHandle, build, spawn_collector};
 use fm_agent::metrics::Metrics;
-use fm_proto::{CpuPct, DiskUsage, Heartbeat, Hostname};
+use fm_proto::{
+    CpuPct, DiskUsage, Hardware, Heartbeat, Hostname, Inventory, OsInfo, Package, PackageSource,
+    PendingUpdate,
+};
 use rustls::RootCertStore;
 use rustls::pki_types::ServerName;
 use tokio::net::TcpStream;
@@ -43,6 +47,79 @@ async fn enrolled_agent(server: &TestServer, dir: &TempDir) -> (i64, AgentConfig
     let machine_id = enroll(&opts).await.unwrap();
     let config = AgentConfig::load(&opts.config_dir.join(CONFIG_FILE)).unwrap();
     (machine_id, config)
+}
+
+/// Inventory giả; `version` đổi thì danh sách gói đổi.
+#[derive(Default, Clone)]
+struct FakeInventory {
+    version: Arc<std::sync::Mutex<u32>>,
+}
+
+impl Collect for FakeInventory {
+    async fn collect(&self) -> anyhow::Result<Inventory> {
+        let v = *self.version.lock().unwrap();
+        let mut packages = vec![
+            Package {
+                name: "bash".into(),
+                version: "5.2".into(),
+                source: PackageSource::Deb,
+            },
+            Package {
+                name: "firefox".into(),
+                version: "133.0".into(),
+                source: PackageSource::Snap,
+            },
+        ];
+        if v > 0 {
+            packages[0].version = format!("5.2+{v}");
+            packages.push(Package {
+                name: "libreoffice-calc".into(),
+                version: "24.2".into(),
+                source: PackageSource::Deb,
+            });
+        }
+        Ok(build(
+            Hardware {
+                vendor: Some("Dell Inc.".into()),
+                model: Some("OptiPlex 7090".into()),
+                serial: None,
+                bios_version: None,
+                bios_date: None,
+                cpu_model: "i5".into(),
+                cpu_cores: 4,
+                mem_total: 8_000,
+            },
+            OsInfo {
+                id: "ubuntu".into(),
+                version_id: "24.04".into(),
+                pretty_name: "Ubuntu 24.04.1 LTS".into(),
+                kernel: "6.8.0-49-generic".into(),
+            },
+            vec![],
+            packages,
+            vec![
+                PendingUpdate {
+                    name: "bash".into(),
+                    version: "5.3".into(),
+                    security: true,
+                },
+                PendingUpdate {
+                    name: "vim".into(),
+                    version: "9.2".into(),
+                    security: false,
+                },
+            ],
+            v == 0,
+        ))
+    }
+}
+
+fn spawn_agent(config: &AgentConfig, inventory: InventoryHandle) -> tokio::task::JoinHandle<()> {
+    let connector = Connector::from_config(config).unwrap();
+    tokio::spawn(async move {
+        let mut metrics = FakeMetrics;
+        run_forever(&connector, &identity(), &mut metrics, &inventory).await;
+    })
 }
 
 fn identity() -> AgentIdentity {
@@ -82,11 +159,8 @@ async fn agent_connects_sends_heartbeat_and_goes_offline_on_disconnect() {
     let (machine_id, config) = enrolled_agent(&server, &dir).await;
     assert!(!is_online(&server, machine_id).await);
 
-    let connector = Connector::from_config(&config).unwrap();
-    let agent = tokio::spawn(async move {
-        let mut metrics = FakeMetrics;
-        run_forever(&connector, &identity(), &mut metrics).await;
-    });
+    let (inventory, _collector) = spawn_collector(FakeInventory::default());
+    let agent = spawn_agent(&config, inventory);
 
     // Heartbeat đầu tiên được gửi ngay sau welcome.
     eventually(|| async {
@@ -181,4 +255,157 @@ async fn revoked_machine_cannot_connect() {
     let connector = Connector::from_config(&config).unwrap();
     let err = connector.connect().await.err().unwrap();
     assert!(format!("{err:#}").contains("403"), "{err:#}");
+}
+
+async fn packages(server: &TestServer, id: i64) -> Vec<(String, String, String)> {
+    sqlx::query!(
+        "SELECT name, version, source FROM packages WHERE machine_id = ? ORDER BY name, source",
+        id
+    )
+    .fetch_all(&server.pool)
+    .await
+    .unwrap()
+    .into_iter()
+    .map(|r| (r.name, r.version, r.source))
+    .collect()
+}
+
+async fn stored_hash(server: &TestServer, id: i64) -> Option<String> {
+    sqlx::query_scalar!("SELECT hash FROM inventory WHERE machine_id = ?", id)
+        .fetch_optional(&server.pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn inventory_is_stored_and_replaced_when_it_changes() {
+    let server = TestServer::start().await;
+    let dir = TempDir::new("ws-inventory");
+    let (machine_id, config) = enrolled_agent(&server, &dir).await;
+
+    let fake = FakeInventory::default();
+    let (inventory, _collector) = spawn_collector(fake.clone());
+    let agent = spawn_agent(&config, inventory.clone());
+
+    // Lần đầu: server chưa có inventory nên agent gửi ngay khi thu xong.
+    eventually(|| async { stored_hash(&server, machine_id).await.is_some() }).await;
+    let first = inventory.latest().unwrap().hash;
+    assert_eq!(
+        stored_hash(&server, machine_id).await,
+        Some(first.to_string())
+    );
+    let row = sqlx::query!(
+        "SELECT hw_json, os_json, net_json, updates_count, security_updates, reboot_required
+         FROM inventory WHERE machine_id = ?",
+        machine_id
+    )
+    .fetch_one(&server.pool)
+    .await
+    .unwrap();
+    assert!(row.hw_json.contains("OptiPlex 7090"), "{}", row.hw_json);
+    assert!(
+        row.os_json.contains(r#""version_id":"24.04""#),
+        "{}",
+        row.os_json
+    );
+    assert_eq!(row.net_json, "[]");
+    assert_eq!((row.updates_count, row.security_updates), (2, 1));
+    assert_eq!(row.reboot_required, 1);
+    let s = |a: &str, b: &str, c: &str| (a.to_owned(), b.to_owned(), c.to_owned());
+    assert_eq!(
+        packages(&server, machine_id).await,
+        [s("bash", "5.2", "deb"), s("firefox", "133.0", "snap")]
+    );
+
+    // Máy cài thêm gói, refresh: cả bộ gói được thay.
+    *fake.version.lock().unwrap() = 1;
+    inventory.request_refresh();
+    eventually(|| async { stored_hash(&server, machine_id).await != Some(first.to_string()) })
+        .await;
+    assert_eq!(
+        packages(&server, machine_id).await,
+        [
+            s("bash", "5.2+1", "deb"),
+            s("firefox", "133.0", "snap"),
+            s("libreoffice-calc", "24.2", "deb"),
+        ]
+    );
+    let reboot = sqlx::query_scalar!(
+        "SELECT reboot_required FROM inventory WHERE machine_id = ?",
+        machine_id
+    )
+    .fetch_one(&server.pool)
+    .await
+    .unwrap();
+    assert_eq!(reboot, 0);
+
+    agent.abort();
+    let _ = agent.await;
+}
+
+#[tokio::test]
+async fn reconnecting_agent_does_not_resend_unchanged_inventory() {
+    let server = TestServer::start().await;
+    let dir = TempDir::new("ws-inventory-again");
+    let (machine_id, config) = enrolled_agent(&server, &dir).await;
+    let (inventory, _collector) = spawn_collector(FakeInventory::default());
+
+    let agent = spawn_agent(&config, inventory.clone());
+    eventually(|| async { stored_hash(&server, machine_id).await.is_some() }).await;
+    agent.abort();
+    let _ = agent.await;
+    eventually(|| async { !is_online(&server, machine_id).await }).await;
+
+    // Đánh dấu bản đang lưu: nếu agent gửi lại, collected_at sẽ bị ghi đè.
+    sqlx::query!(
+        "UPDATE inventory SET collected_at = -1 WHERE machine_id = ?",
+        machine_id
+    )
+    .execute(&server.pool)
+    .await
+    .unwrap();
+    sqlx::query!(
+        "UPDATE machine_state SET updated_at = -1 WHERE machine_id = ?",
+        machine_id
+    )
+    .execute(&server.pool)
+    .await
+    .unwrap();
+
+    let agent = spawn_agent(&config, inventory.clone());
+    eventually(|| async { is_online(&server, machine_id).await }).await;
+    // Agent gửi inventory (nếu có) trước heartbeat đầu tiên, và server xử lý
+    // theo thứ tự: heartbeat đã ghi thì inventory, nếu có, cũng đã ghi.
+    eventually(|| async {
+        sqlx::query_scalar!(
+            "SELECT updated_at FROM machine_state WHERE machine_id = ?",
+            machine_id
+        )
+        .fetch_one(&server.pool)
+        .await
+        .unwrap()
+            != -1
+    })
+    .await;
+    let collected_at = sqlx::query_scalar!(
+        "SELECT collected_at FROM inventory WHERE machine_id = ?",
+        machine_id
+    )
+    .fetch_one(&server.pool)
+    .await
+    .unwrap();
+    assert_eq!(collected_at, -1, "unchanged inventory is not sent again");
+
+    // DB bị khôi phục về trạng thái chưa có inventory: lần nối sau agent gửi lại.
+    agent.abort();
+    let _ = agent.await;
+    eventually(|| async { !is_online(&server, machine_id).await }).await;
+    sqlx::query!("DELETE FROM inventory WHERE machine_id = ?", machine_id)
+        .execute(&server.pool)
+        .await
+        .unwrap();
+    let agent = spawn_agent(&config, inventory);
+    eventually(|| async { stored_hash(&server, machine_id).await.is_some() }).await;
+    agent.abort();
+    let _ = agent.await;
 }

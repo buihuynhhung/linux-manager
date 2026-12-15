@@ -1,6 +1,7 @@
-//! Ghi trạng thái máy vào SQLite: online/offline, `last_seen`, `machine_state`.
+//! Ghi trạng thái máy vào SQLite: online/offline, `last_seen`, `machine_state`,
+//! `inventory` và `packages`.
 
-use fm_proto::{Fingerprint, Heartbeat, Hello};
+use fm_proto::{Fingerprint, Heartbeat, Hello, Inventory, InventoryHash, PackageSource};
 use sqlx::SqlitePool;
 
 use crate::presence::StateStore;
@@ -105,6 +106,76 @@ impl StateStore for SqliteStore {
         sqlx::query!("UPDATE machines SET online = 0 WHERE id = ?", machine_id)
             .execute(&self.pool)
             .await?;
+        Ok(())
+    }
+
+    async fn inventory_hash(&self, machine_id: i64) -> anyhow::Result<Option<InventoryHash>> {
+        let stored = sqlx::query_scalar!(
+            "SELECT hash FROM inventory WHERE machine_id = ?",
+            machine_id
+        )
+        .fetch_optional(&self.pool)
+        .await?;
+        // Hash hỏng trong DB (không thể xảy ra qua code này) thì coi như chưa có.
+        Ok(stored.and_then(|h| h.parse().ok()))
+    }
+
+    async fn inventory(&self, machine_id: i64, inv: &Inventory) -> anyhow::Result<()> {
+        let now = unix_now();
+        let hash = inv.hash.to_string();
+        let hw = serde_json::to_string(&inv.hardware)?;
+        let os = serde_json::to_string(&inv.os)?;
+        let net = serde_json::to_string(&inv.network)?;
+        let updates = i64::try_from(inv.updates.len())?;
+        let security = i64::try_from(inv.updates.iter().filter(|u| u.security).count())?;
+        let reboot = inv.reboot_required;
+
+        let mut tx = self.pool.begin().await?;
+        sqlx::query!(
+            "INSERT INTO inventory
+                 (machine_id, hash, hw_json, os_json, net_json, updates_count,
+                  security_updates, reboot_required, collected_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT (machine_id) DO UPDATE SET
+                 hash = excluded.hash,
+                 hw_json = excluded.hw_json,
+                 os_json = excluded.os_json,
+                 net_json = excluded.net_json,
+                 updates_count = excluded.updates_count,
+                 security_updates = excluded.security_updates,
+                 reboot_required = excluded.reboot_required,
+                 collected_at = excluded.collected_at",
+            machine_id,
+            hash,
+            hw,
+            os,
+            net,
+            updates,
+            security,
+            reboot,
+            now,
+        )
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query!("DELETE FROM packages WHERE machine_id = ?", machine_id)
+            .execute(&mut *tx)
+            .await?;
+        for pkg in &inv.packages {
+            let source = match pkg.source {
+                PackageSource::Deb => "deb",
+                PackageSource::Snap => "snap",
+            };
+            sqlx::query!(
+                "INSERT INTO packages (machine_id, name, version, source) VALUES (?, ?, ?, ?)",
+                machine_id,
+                pkg.name,
+                pkg.version,
+                source,
+            )
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
         Ok(())
     }
 }

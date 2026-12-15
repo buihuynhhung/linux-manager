@@ -65,14 +65,17 @@ Agent làm năm việc:
 | Dữ liệu | Nguồn trên máy | Crate / cách đọc |
 | --- | --- | --- |
 | CPU, RAM, đĩa, uptime | `/proc`, `statvfs` | `sysinfo` |
-| Hãng, model, serial, BIOS | `/sys/class/dmi/id/*` | đọc file trực tiếp |
-| Hệ điều hành, kernel | `/etc/os-release`, `uname` | `os-release`, `nix` |
+| Hãng, model, serial, BIOS | `/sys/class/dmi/id/*` | đọc file trực tiếp; giá trị giữ chỗ (ví dụ "To Be Filled By O.E.M.") coi như không có |
+| CPU, RAM tổng (cho inventory) | `/proc/cpuinfo`, `/proc/meminfo` | đọc file trực tiếp |
+| Hệ điều hành, kernel | `/etc/os-release`, `/proc/sys/kernel/osrelease` | tự parse, không thêm crate |
 | Mạng (IP, MAC) | netlink | `sysinfo` |
-| Gói deb | `/var/lib/dpkg/status` | tự parse, không gọi tiến trình con |
-| Gói snap | `/run/snapd.socket` (REST) | `hyper` qua Unix socket |
-| Bản cập nhật đang chờ | `apt list --upgradable` | tiến trình con, chạy sau `apt-get update` |
+| Gói deb | `/var/lib/dpkg/status` | tự parse, không gọi tiến trình con; chỉ tính gói có trạng thái `installed`, gói multiarch ghi `tên:kiến-trúc` |
+| Gói snap | `/run/snapd.socket` (REST, `GET /v2/snaps`) | `hyper` qua Unix socket; không có socket thì coi như không có snap |
+| Bản cập nhật đang chờ | `apt list --upgradable` | tiến trình con với `LC_ALL=C`. Không chạy `apt-get update` (dựa vào timer `apt-daily` có sẵn của Ubuntu) để không tranh khóa apt; bản vá bảo mật là bản có nguồn đuôi `-security` |
 | Cần khởi động lại | `/var/run/reboot-required` | kiểm tra file tồn tại |
 | Người đang đăng nhập | `/var/run/utmp` | tự parse bản ghi `USER_PROCESS` (bố cục glibc 384 byte), không thêm crate |
+
+Mỗi nguồn nằm sau một trait (`Files`, `NetworkSource`, `SnapSource`, `UpdateSource`) để test bằng file mẫu trong `crates/fm-agent/tests/fixtures`. Thu thập lỗi (ví dụ `apt list` thất bại) thì giữ bản cũ và thử lại sau 10 phút thay vì 6 giờ.
 
 Các crate chính: `tokio` (async runtime), `tokio-tungstenite` + `rustls` (WebSocket qua TLS), `serde` + `serde_json` (đóng gói tin nhắn), `sysinfo`, `tracing` (ghi log ra journald).
 
@@ -121,7 +124,7 @@ Agent và server nói chuyện qua một WebSocket duy nhất, chạy trên mTLS
 | Agent → Server | `inventory` | phần cứng, hệ điều hành, gói, bản cập nhật, cần khởi động lại | Khi hash thay đổi hoặc server yêu cầu |
 | Agent → Server | `cmd_ack` | `cmd_id`, đã nhận | Ngay khi nhận lệnh |
 | Agent → Server | `cmd_result` | `cmd_id`, trạng thái, mã thoát, log (tối đa 64 KB) | Khi lệnh chạy xong |
-| Server → Agent | `welcome` | thời gian server, chu kỳ heartbeat | Đáp lại `hello` |
+| Server → Agent | `welcome` | thời gian server, chu kỳ heartbeat, `want_inventory` (server cần inventory mới) | Đáp lại `hello` |
 | Server → Agent | `command` | `cmd_id`, `action`, tham số, hạn chót | Khi admin bấm, hoặc khi máy kết nối lại mà còn lệnh đang chờ |
 
 Các quy tắc:
@@ -141,7 +144,7 @@ Toàn bộ dữ liệu nằm trong một file `fm.db` có 8 bảng, chạy ở c
 | --- | --- | --- |
 | `machines` | `id`, `hostname`, `cert_fingerprint`, `tags`, `enrolled_at`, `last_seen`, `online`, `agent_version` | Mỗi máy một dòng |
 | `machine_state` | `machine_id`, `cpu_pct`, `mem_used`, `mem_total`, `disk_json`, `uptime`, `ips_json`, `logged_users_json`, `updated_at` | Ghi đè sau mỗi heartbeat; `ips_json` và `logged_users_json` là mảng JSON vì một máy có nhiều IP và nhiều người đăng nhập |
-| `inventory` | `machine_id`, `hash`, `hw_json`, `os_json`, `updates_count`, `security_updates`, `reboot_required`, `collected_at` | Ghi đè khi hash thay đổi |
+| `inventory` | `machine_id`, `hash`, `hw_json`, `os_json`, `net_json`, `updates_count`, `security_updates`, `reboot_required`, `collected_at` | Ghi đè khi hash thay đổi; `net_json` là mảng card mạng (tên, MAC, IP); `collected_at` là lúc server nhận |
 | `packages` | `machine_id`, `name`, `version`, `source` (deb/snap) | Thay cả bộ khi inventory đổi; có index theo `name` để tìm máy nào cài gì |
 | `commands` | `id`, `machine_id`, `action`, `params_json`, `status`, `created_by`, `created_at`, `expires_at`, `finished_at`, `exit_code`, `log` | `status`: pending → sent → running → done / failed / expired |
 | `users` | `id`, `username`, `password_hash`, `totp_secret`, `role` | `role`: admin hoặc viewer |
@@ -161,6 +164,11 @@ Một số truy vấn cần nhanh, được hỗ trợ bằng index:
 **Online / offline.** Máy có kết nối WebSocket đang mở thì là online. Quá 90 giây không có heartbeat thì chuyển sang offline. Máy ở xa rớt VPN sẽ hiện offline, kèm thời điểm liên lạc lần cuối. Khi VPN nối lại, agent tự kết nối lại và máy online trở lại sau vài giây.
 
 **Thu thập inventory.** Agent tính hash của toàn bộ inventory và chỉ gửi khi hash khác lần trước. Nút "Làm mới" trên giao diện gửi lệnh `refresh` để buộc agent thu lại ngay.
+
+- **Hash**: SHA-256 (64 ký tự hex) của JSON mọi trường trừ chính hash, sau khi sắp xếp mọi danh sách, nên thứ tự đọc không làm đổi hash.
+- **Đồng bộ khi kết nối**: `hello` mang hash của bản mới nhất agent có. Server so với hash đang lưu: khác, hoặc `hello` không có hash, thì `welcome` đặt `want_inventory = true` và agent gửi ngay khi có (kể cả khi thu xong sau đó). Nhờ vậy agent khởi động lại hoặc DB khôi phục từ backup không làm server giữ inventory cũ.
+- **Trong phiên**: mỗi lần thu được bản có hash khác bản server đang có thì agent gửi.
+- **Lưu ở server**: ghi đè dòng `inventory` và thay cả bộ `packages` của máy trong một transaction. Danh sách bản cập nhật chỉ lưu số lượng (`updates_count`, `security_updates`).
 
 **Cập nhật** (`update`):
 

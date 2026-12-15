@@ -1,0 +1,5 @@
+{"type":"sync","status-code":200,"status":"OK","result":[
+ {"id":"3wdHCAVyZEmYsCMFDE9qt92UV8rC8Wdk","name":"firefox","version":"133.0-2","revision":"5437","channel":"latest/stable","confinement":"strict","publisher":{"username":"mozilla"}},
+ {"id":"99T7MUlRhtI3U0QFgl5mXXESAiSwt776","name":"core22","version":"20241001","revision":"1663","type":"base"},
+ {"id":"rw36mkAjdIKl13dzfwyxP87cejpyIcct","name":"snap-store","version":"0+git.e3dd562","revision":"1173"}
+]}

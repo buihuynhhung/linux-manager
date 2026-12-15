@@ -1,0 +1,93 @@
+Package: adduser
+Status: install ok installed
+Priority: important
+Section: admin
+Installed-Size: 612
+Maintainer: Ubuntu Core Developers <ubuntu-devel-discuss@lists.ubuntu.com>
+Architecture: all
+Multi-Arch: foreign
+Version: 3.137ubuntu1
+Depends: passwd (>= 1:4.7)
+Conffiles:
+ /etc/deluser.conf 773fb95e98a27947de4a95abb3d3f2a2
+Description: add and remove users and groups
+ This package includes the 'adduser' and 'deluser' commands for creating
+ and removing users.
+ .
+ Package: not-a-real-field-in-a-description
+Original-Maintainer: Debian Adduser Developers <adduser@packages.debian.org>
+
+Package: bash
+Essential: yes
+Status: install ok installed
+Priority: required
+Section: shells
+Installed-Size: 1884
+Maintainer: Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>
+Architecture: amd64
+Multi-Arch: foreign
+Version: 5.2.21-2ubuntu4
+Description: GNU Bourne Again SHell
+
+Package: firefox
+Status: install ok installed
+Priority: optional
+Section: web
+Architecture: amd64
+Version: 1:1snap1-0ubuntu5
+Description: Transitional package - firefox -> firefox snap
+
+Package: libc6
+Status: install ok installed
+Priority: optional
+Section: libs
+Architecture: amd64
+Multi-Arch: same
+Source: glibc
+Version: 2.39-0ubuntu8.3
+Description: GNU C Library: Shared libraries
+
+Package: libc6
+Status: install ok installed
+Priority: optional
+Section: libs
+Architecture: i386
+Multi-Arch: same
+Source: glibc
+Version: 2.39-0ubuntu8.3
+Description: GNU C Library: Shared libraries
+
+Package: libreoffice-calc
+Status: install ok installed
+Priority: optional
+Section: editors
+Architecture: amd64
+Source: libreoffice
+Version: 4:24.2.7-0ubuntu0.24.04.1
+Description: office productivity suite -- spreadsheet
+
+Package: openssh-server
+Status: hold ok installed
+Priority: optional
+Section: net
+Architecture: amd64
+Source: openssh
+Version: 1:9.6p1-3ubuntu13.5
+Conffiles:
+ /etc/ssh/moduli 0e4bd5d2c2c5e1f0b3f5b0e0f5c1c2d3
+Description: secure shell (SSH) server, for secure access from remote machines
+
+Package: linux-image-6.8.0-45-generic
+Status: deinstall ok config-files
+Priority: optional
+Section: kernel
+Architecture: amd64
+Source: linux-signed
+Version: 6.8.0-45.45
+Description: Signed kernel image generic
+
+Package: broken-pkg
+Status: install reinstreq half-installed
+Architecture: amd64
+Version: 0.1
+Description: interrupted install

@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use fm_proto::{
-    AgentFrame, AgentMessage, Heartbeat, HeartbeatInterval, Hello, PROTO_VERSION, ServerFrame,
-    ServerMessage, Welcome,
+    AgentFrame, AgentMessage, Heartbeat, HeartbeatInterval, Hello, Inventory, InventoryHash,
+    PROTO_VERSION, ServerFrame, ServerMessage, Welcome,
 };
 use tokio::sync::oneshot;
 use tokio::time::{Instant, sleep_until, timeout};
@@ -48,6 +48,17 @@ pub trait StateStore: Send + Sync {
         hb: &Heartbeat,
     ) -> impl Future<Output = anyhow::Result<()>> + Send;
     fn offline(&self, machine_id: i64) -> impl Future<Output = anyhow::Result<()>> + Send;
+    /// Hash của inventory đang lưu; `None` nếu chưa có.
+    fn inventory_hash(
+        &self,
+        machine_id: i64,
+    ) -> impl Future<Output = anyhow::Result<Option<InventoryHash>>> + Send;
+    /// Ghi inventory mới (ghi đè, thay cả bộ gói).
+    fn inventory(
+        &self,
+        machine_id: i64,
+        inv: &Inventory,
+    ) -> impl Future<Output = anyhow::Result<()>> + Send;
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -158,10 +169,19 @@ pub async fn run_session<T: Transport, S: StateStore>(
         },
     };
 
-    // 2. Đáp welcome.
+    // 2. Đáp welcome; xin inventory nếu hash trong hello khác bản đang lưu.
+    let stored = match store.inventory_hash(machine_id).await {
+        Ok(h) => h,
+        Err(err) => {
+            tracing::error!(machine_id, error = %err, "cannot read inventory hash");
+            return close(transport, SessionEnd::Internal(err.to_string())).await;
+        }
+    };
+    let want_inventory = hello.inventory_hash.is_none() || hello.inventory_hash != stored;
     let welcome = ServerFrame::new(ServerMessage::Welcome(Welcome {
         server_time: crate::unix_now(),
         heartbeat_interval_s: cfg.heartbeat_interval,
+        want_inventory,
     }));
     if transport.send(&welcome).await.is_err() {
         return SessionEnd::Closed;
@@ -207,7 +227,19 @@ pub async fn run_session<T: Transport, S: StateStore>(
                     AgentMessage::Hello(_) => {
                         break SessionEnd::Protocol("hello sent twice".into());
                     }
-                    // Inventory (bước 1.4) và kết quả lệnh (giai đoạn 2) chưa xử lý.
+                    AgentMessage::Inventory(inv) => {
+                        if let Err(err) = store.inventory(machine_id, &inv).await {
+                            tracing::error!(machine_id, error = %err, "cannot save inventory");
+                            break SessionEnd::Internal(err.to_string());
+                        }
+                        tracing::info!(
+                            machine_id,
+                            hash = %inv.hash,
+                            packages = inv.packages.len(),
+                            "inventory saved"
+                        );
+                    }
+                    // Kết quả lệnh làm ở giai đoạn 2.
                     other => {
                         tracing::debug!(machine_id, kind = message_name(&other), "ignored message");
                     }

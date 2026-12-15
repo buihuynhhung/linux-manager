@@ -18,6 +18,12 @@ fn ip(s: &str) -> IpAddr {
     s.parse().unwrap()
 }
 
+const HASH: &str = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+
+fn hash() -> InventoryHash {
+    HASH.parse().unwrap()
+}
+
 /// Serialize → deserialize, so sánh bằng, rồi trả về JSON để kiểm tra hình dạng.
 fn roundtrip<T>(value: &T) -> Value
 where
@@ -65,10 +71,11 @@ fn hello() {
     let json = agent(AgentMessage::Hello(Hello {
         agent_version: "0.1.0".into(),
         hostname: Hostname::new("ws-ketoan-01".into()).unwrap(),
-        inventory_hash: Some("sha256:abcd".into()),
+        inventory_hash: Some(hash()),
     }));
     assert_eq!(json["type"], "hello");
     assert_eq!(json["hostname"], "ws-ketoan-01");
+    assert_eq!(json["inventory_hash"], HASH);
 
     // Lần đầu chưa có inventory.
     agent(AgentMessage::Hello(Hello {
@@ -101,7 +108,7 @@ fn heartbeat() {
 #[test]
 fn inventory() {
     let json = agent(AgentMessage::Inventory(Box::new(Inventory {
-        hash: "sha256:abcd".into(),
+        hash: hash(),
         hardware: Hardware {
             vendor: Some("Dell Inc.".into()),
             model: Some("OptiPlex 7090".into()),
@@ -150,7 +157,7 @@ fn inventory() {
 #[test]
 fn inventory_virtual_machine_without_dmi() {
     agent(AgentMessage::Inventory(Box::new(Inventory {
-        hash: "h".into(),
+        hash: hash(),
         hardware: Hardware {
             vendor: None,
             model: None,
@@ -204,9 +211,21 @@ fn welcome() {
     let json = server(ServerMessage::Welcome(Welcome {
         server_time: 1_765_789_000,
         heartbeat_interval_s: HeartbeatInterval::new(30).unwrap(),
+        want_inventory: true,
     }));
     assert_eq!(json["type"], "welcome");
     assert_eq!(json["heartbeat_interval_s"], 30);
+    assert_eq!(json["want_inventory"], true);
+
+    // Server cũ không gửi want_inventory: coi là false.
+    let old: ServerFrame = serde_json::from_str(
+        r#"{"type":"welcome","v":1,"server_time":1,"heartbeat_interval_s":30}"#,
+    )
+    .unwrap();
+    let ServerMessage::Welcome(w) = old.msg else {
+        panic!("expected welcome");
+    };
+    assert!(!w.want_inventory);
 }
 
 #[test]

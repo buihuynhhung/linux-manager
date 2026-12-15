@@ -89,7 +89,7 @@ impl Metrics for SystemMetrics {
 }
 
 /// Bỏ loopback và IPv6 link-local (fe80::/10).
-fn reportable_ip(ip: &IpAddr) -> bool {
+pub(crate) fn reportable_ip(ip: &IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => !v4.is_loopback() && !v4.is_unspecified(),
         IpAddr::V6(v6) => {

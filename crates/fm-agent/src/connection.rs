@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, bail};
-use fm_proto::{AgentFrame, AgentMessage, Hello, Hostname, ServerFrame, ServerMessage};
+use fm_proto::{Action, AgentFrame, AgentMessage, Hello, Hostname, ServerFrame, ServerMessage};
 use futures_util::{SinkExt, StreamExt};
 use rustls::RootCertStore;
 use rustls::pki_types::pem::PemObject;
@@ -21,6 +21,7 @@ use tokio_tungstenite::tungstenite::Message;
 use crate::config::AgentConfig;
 use crate::crypto_provider;
 use crate::enroll::split_host_port;
+use crate::inventory::InventoryHandle;
 use crate::metrics::Metrics;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -127,6 +128,7 @@ pub async fn run_forever<M: Metrics>(
     connector: &Connector,
     identity: &AgentIdentity,
     metrics: &mut M,
+    inventory: &InventoryHandle,
 ) {
     let mut backoff = Backoff::new();
     loop {
@@ -134,7 +136,7 @@ pub async fn run_forever<M: Metrics>(
         let result = match timeout(CONNECT_TIMEOUT, connector.connect()).await {
             Err(_) => Err(anyhow::anyhow!("connect timed out")),
             Ok(Err(err)) => Err(err),
-            Ok(Ok(ws)) => session(ws, identity, metrics, &mut welcomed).await,
+            Ok(Ok(ws)) => session(ws, identity, metrics, inventory, &mut welcomed).await,
         };
         if welcomed {
             backoff.reset();
@@ -155,18 +157,22 @@ pub async fn session<S, M>(
     mut ws: WebSocketStream<S>,
     identity: &AgentIdentity,
     metrics: &mut M,
+    inventory: &InventoryHandle,
     welcomed: &mut bool,
 ) -> anyhow::Result<()>
 where
     S: AsyncRead + AsyncWrite + Unpin,
     M: Metrics,
 {
+    let mut latest = inventory.subscribe();
+    let current = latest.borrow_and_update().clone();
+    let hello_hash = current.as_ref().map(|inv| inv.hash);
     send(
         &mut ws,
         AgentMessage::Hello(Hello {
             agent_version: identity.agent_version.clone(),
             hostname: identity.hostname.clone(),
-            inventory_hash: None,
+            inventory_hash: hello_hash,
         }),
     )
     .await?;
@@ -182,23 +188,70 @@ where
     let period = Duration::from_secs(u64::from(welcome.heartbeat_interval_s.get()));
     tracing::info!(?period, "connected");
 
+    // Hash của inventory mà server đang có, theo những gì phiên này biết.
+    let mut server_hash = if welcome.want_inventory {
+        None
+    } else {
+        hello_hash
+    };
+    if let Some(inv) = current {
+        send_inventory_if_new(&mut ws, &inv, &mut server_hash).await?;
+    }
+
     let mut ticker = interval(period);
     ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut collector_alive = true;
     loop {
         tokio::select! {
             _ = ticker.tick() => {
                 send(&mut ws, AgentMessage::Heartbeat(metrics.heartbeat())).await?;
             }
+            changed = latest.changed(), if collector_alive => {
+                if changed.is_err() {
+                    tracing::error!("inventory collector stopped");
+                    collector_alive = false;
+                    continue;
+                }
+                let inv = latest.borrow_and_update().clone();
+                if let Some(inv) = inv {
+                    send_inventory_if_new(&mut ws, &inv, &mut server_hash).await?;
+                }
+            }
             msg = recv(&mut ws) => match msg? {
                 None => return Ok(()),
                 Some(ServerMessage::Welcome(_)) => tracing::debug!("ignoring extra welcome"),
-                // Thực thi lệnh làm ở giai đoạn 2; giờ chỉ ghi log, không chạy gì.
-                Some(ServerMessage::Command(cmd)) => {
-                    tracing::warn!(cmd_id = %cmd.cmd_id, "commands are not supported yet; ignored");
-                }
+                // refresh chỉ thu lại inventory, chạy lặp cũng vô hại. cmd_ack,
+                // cmd_result, done.log và các action khác làm ở giai đoạn 2.
+                Some(ServerMessage::Command(cmd)) => match cmd.action {
+                    Action::Refresh => {
+                        tracing::info!(cmd_id = %cmd.cmd_id, "refresh requested by server");
+                        inventory.request_refresh();
+                    }
+                    _ => tracing::warn!(
+                        cmd_id = %cmd.cmd_id,
+                        "this command is not supported yet; ignored"
+                    ),
+                },
             },
         }
     }
+}
+
+async fn send_inventory_if_new<S>(
+    ws: &mut WebSocketStream<S>,
+    inv: &fm_proto::Inventory,
+    server_hash: &mut Option<fm_proto::InventoryHash>,
+) -> anyhow::Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    if *server_hash == Some(inv.hash) {
+        return Ok(());
+    }
+    send(ws, AgentMessage::Inventory(Box::new(inv.clone()))).await?;
+    tracing::info!(hash = %inv.hash, packages = inv.packages.len(), "inventory sent");
+    *server_hash = Some(inv.hash);
+    Ok(())
 }
 
 async fn send<S>(ws: &mut WebSocketStream<S>, msg: AgentMessage) -> anyhow::Result<()>

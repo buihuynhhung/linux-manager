@@ -1,12 +1,15 @@
 //! Tin nhắn chiều Agent → Server.
 
+use std::fmt;
 use std::net::IpAddr;
+use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::bounded::{CpuPct, LogText};
 use crate::enroll::Hostname;
+use crate::{ProtoError, hex};
 
 /// Mọi tin nhắn agent gửi lên server. Trường `type` chọn biến thể.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -26,7 +29,7 @@ pub struct Hello {
     pub agent_version: String,
     pub hostname: Hostname,
     /// Hash của inventory gần nhất đã gửi; `None` nếu chưa từng gửi.
-    pub inventory_hash: Option<String>,
+    pub inventory_hash: Option<InventoryHash>,
 }
 
 /// Gửi mỗi chu kỳ heartbeat (mặc định 30 giây).
@@ -52,10 +55,49 @@ pub struct DiskUsage {
     pub used: u64,
 }
 
+/// SHA-256 của nội dung inventory, trên dây là 64 ký tự hex.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct InventoryHash([u8; 32]);
+
+impl InventoryHash {
+    pub fn from_bytes(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+}
+
+impl fmt::Display for InventoryHash {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&hex::encode(&self.0))
+    }
+}
+
+impl FromStr for InventoryHash {
+    type Err = ProtoError;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        hex::decode_array(s)
+            .map(Self)
+            .ok_or(ProtoError::InvalidInventoryHash)
+    }
+}
+
+impl TryFrom<String> for InventoryHash {
+    type Error = ProtoError;
+    fn try_from(s: String) -> Result<Self, Self::Error> {
+        s.parse()
+    }
+}
+
+impl From<InventoryHash> for String {
+    fn from(h: InventoryHash) -> Self {
+        h.to_string()
+    }
+}
+
 /// Gửi khi hash thay đổi hoặc khi server yêu cầu (`refresh`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Inventory {
-    pub hash: String,
+    pub hash: InventoryHash,
     pub hardware: Hardware,
     pub os: OsInfo,
     pub network: Vec<NetIface>,

@@ -9,8 +9,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use fm_proto::{
-    AgentFrame, AgentMessage, CmdAck, CpuPct, Heartbeat, Hello, Hostname, PROTO_VERSION,
-    ServerFrame, ServerMessage, Uuid,
+    AgentFrame, AgentMessage, CmdAck, CpuPct, Hardware, Heartbeat, Hello, Hostname, Inventory,
+    InventoryHash, OsInfo, PROTO_VERSION, ServerFrame, ServerMessage, Uuid,
 };
 use fm_server::presence::{
     PRESENCE_TIMEOUT, PresenceConfig, Registry, SessionEnd, StateStore, Transport, run_session,
@@ -25,11 +25,13 @@ enum Event {
     Online(i64),
     Heartbeat(i64),
     Offline(i64),
+    Inventory(i64),
 }
 
 #[derive(Default)]
 struct FakeStore {
     events: Mutex<Vec<Event>>,
+    stored_hash: Mutex<Option<InventoryHash>>,
 }
 
 impl FakeStore {
@@ -53,6 +55,14 @@ impl StateStore for FakeStore {
     }
     async fn offline(&self, machine_id: i64) -> anyhow::Result<()> {
         self.push(Event::Offline(machine_id));
+        Ok(())
+    }
+    async fn inventory_hash(&self, _machine_id: i64) -> anyhow::Result<Option<InventoryHash>> {
+        Ok(*self.stored_hash.lock().unwrap())
+    }
+    async fn inventory(&self, machine_id: i64, inv: &Inventory) -> anyhow::Result<()> {
+        *self.stored_hash.lock().unwrap() = Some(inv.hash);
+        self.push(Event::Inventory(machine_id));
         Ok(())
     }
 }
@@ -93,13 +103,23 @@ impl Agent {
         self.tx.as_ref().unwrap().send(frame).unwrap();
     }
 
-    async fn hello(&mut self) {
-        self.send(hello());
+    /// Gửi hello không kèm hash; trả `want_inventory` trong welcome.
+    async fn hello(&mut self) -> bool {
+        self.hello_with(None).await
+    }
+
+    async fn hello_with(&mut self, hash: Option<InventoryHash>) -> bool {
+        let AgentMessage::Hello(mut h) = hello() else {
+            unreachable!()
+        };
+        h.inventory_hash = hash;
+        self.send(AgentMessage::Hello(h));
         let welcome = self.rx.recv().await.unwrap();
         let ServerMessage::Welcome(w) = welcome.msg else {
             panic!("expected welcome, got {welcome:?}");
         };
         assert_eq!(w.heartbeat_interval_s.get(), 30);
+        w.want_inventory
     }
 
     /// Ngắt kết nối từ phía agent.
@@ -360,4 +380,87 @@ async fn machines_are_independent() {
     assert!(!registry.is_online(2));
     a.hang_up();
     a.end().await;
+}
+
+fn inventory(seed: u8) -> Inventory {
+    Inventory {
+        hash: InventoryHash::from_bytes([seed; 32]),
+        hardware: Hardware {
+            vendor: None,
+            model: None,
+            serial: None,
+            bios_version: None,
+            bios_date: None,
+            cpu_model: "cpu".into(),
+            cpu_cores: 1,
+            mem_total: 1,
+        },
+        os: OsInfo {
+            id: "ubuntu".into(),
+            version_id: "24.04".into(),
+            pretty_name: String::new(),
+            kernel: String::new(),
+        },
+        network: vec![],
+        packages: vec![],
+        updates: vec![],
+        reboot_required: false,
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn server_asks_for_inventory_only_when_hash_differs() {
+    let store = Arc::new(FakeStore::default());
+    let registry = Registry::default();
+
+    // Server chưa có gì, agent chưa có gì.
+    let mut a = connect(1, &store, &registry);
+    assert!(a.hello().await);
+    a.hang_up();
+    a.end().await;
+
+    // Server chưa có gì, agent có hash.
+    let mut a = connect(1, &store, &registry);
+    assert!(a.hello_with(Some(inventory(1).hash)).await);
+    a.hang_up();
+    a.end().await;
+
+    *store.stored_hash.lock().unwrap() = Some(inventory(1).hash);
+
+    // Trùng hash: không xin.
+    let mut a = connect(1, &store, &registry);
+    assert!(!a.hello_with(Some(inventory(1).hash)).await);
+    a.hang_up();
+    a.end().await;
+
+    // Khác hash (ví dụ DB vừa khôi phục từ backup): xin.
+    let mut a = connect(1, &store, &registry);
+    assert!(a.hello_with(Some(inventory(2).hash)).await);
+    a.hang_up();
+    a.end().await;
+
+    // Agent vừa khởi động, chưa thu xong: xin, để agent gửi ngay khi có.
+    let mut a = connect(1, &store, &registry);
+    assert!(a.hello_with(None).await);
+    a.hang_up();
+    a.end().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn inventory_is_saved_but_does_not_count_as_heartbeat() {
+    let store = Arc::new(FakeStore::default());
+    let registry = Registry::default();
+    let mut agent = connect(1, &store, &registry);
+    agent.hello().await;
+    let start = Instant::now();
+    sleep(Duration::from_secs(60)).await;
+    agent.send(AgentMessage::Inventory(Box::new(inventory(7))));
+    wait_events(&store, 2).await;
+    assert_eq!(*store.stored_hash.lock().unwrap(), Some(inventory(7).hash));
+    assert_eq!(agent.end().await, SessionEnd::TimedOut);
+    assert_eq!(start.elapsed(), PRESENCE_TIMEOUT);
+    assert_eq!(
+        store.events(),
+        [Event::Online(1), Event::Inventory(1), Event::Offline(1)]
+    );
 }

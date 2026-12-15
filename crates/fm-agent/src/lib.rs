@@ -3,6 +3,7 @@
 pub mod config;
 pub mod connection;
 pub mod enroll;
+pub mod inventory;
 pub mod metrics;
 mod pinned;
 pub mod users;

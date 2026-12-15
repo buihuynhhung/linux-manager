@@ -19,6 +19,11 @@ pub struct Welcome {
     /// Unix timestamp (giây).
     pub server_time: i64,
     pub heartbeat_interval_s: HeartbeatInterval,
+    /// Server chưa có inventory ứng với hash trong `hello` (hoặc `hello` không
+    /// có hash): agent gửi inventory ngay khi có. Thiếu trường này (server cũ)
+    /// thì coi là `false`.
+    #[serde(default)]
+    pub want_inventory: bool,
 }
 
 /// Một lệnh cho agent. Trên dây, `action` và `params` nằm cùng cấp với `cmd_id`:

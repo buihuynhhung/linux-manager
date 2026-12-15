@@ -272,3 +272,44 @@ fn keep_tail_respects_limit_and_char_boundaries() {
     // Log ngắn giữ nguyên.
     assert_eq!(LogText::keep_tail("ok".into()).as_str(), "ok");
 }
+
+#[test]
+fn inventory_hash_must_be_64_hex_characters() {
+    for bad in [
+        r#""sha256:abcd""#,
+        r#""""#,
+        // 63 ký tự.
+        r#""9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a0""#,
+        // Ký tự không phải hex.
+        r#""zf86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08""#,
+    ] {
+        let json = format!(
+            r#"{{"type":"hello","v":1,"agent_version":"0.1.0","hostname":"ws1","inventory_hash":{bad}}}"#
+        );
+        assert!(
+            serde_json::from_str::<AgentFrame>(&json).is_err(),
+            "accepted {bad}"
+        );
+    }
+}
+
+#[test]
+fn hello_with_invalid_hostname_is_rejected() {
+    for bad in [r#""""#, r#""ws 1""#, r#""ws1;reboot""#] {
+        let json = format!(
+            r#"{{"type":"hello","v":1,"agent_version":"0.1.0","hostname":{bad},"inventory_hash":null}}"#
+        );
+        assert!(
+            serde_json::from_str::<AgentFrame>(&json).is_err(),
+            "accepted {bad}"
+        );
+    }
+}
+
+#[test]
+fn cpu_pct_clamped_never_fails() {
+    assert_eq!(CpuPct::clamped(f32::NAN).get(), 0.0);
+    assert_eq!(CpuPct::clamped(-3.0).get(), 0.0);
+    assert_eq!(CpuPct::clamped(150.0).get(), 100.0);
+    assert_eq!(CpuPct::clamped(42.5).get(), 42.5);
+}

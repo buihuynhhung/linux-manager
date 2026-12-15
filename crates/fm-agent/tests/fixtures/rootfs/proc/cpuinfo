@@ -1,0 +1,20 @@
+processor	: 0
+vendor_id	: GenuineIntel
+model name	: Intel(R) Core(TM) i5-10500 CPU @ 3.10GHz
+flags		: fpu vme de pse
+
+processor	: 1
+vendor_id	: GenuineIntel
+model name	: Intel(R) Core(TM) i5-10500 CPU @ 3.10GHz
+flags		: fpu vme de pse
+
+processor	: 2
+vendor_id	: GenuineIntel
+model name	: Intel(R) Core(TM) i5-10500 CPU @ 3.10GHz
+flags		: fpu vme de pse
+
+processor	: 3
+vendor_id	: GenuineIntel
+model name	: Intel(R) Core(TM) i5-10500 CPU @ 3.10GHz
+flags		: fpu vme de pse
+

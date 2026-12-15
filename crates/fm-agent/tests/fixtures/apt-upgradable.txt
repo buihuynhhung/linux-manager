@@ -1,0 +1,4 @@
+Listing...
+libreoffice-calc/noble-updates 4:24.2.7-0ubuntu0.24.04.2 amd64 [upgradable from: 4:24.2.7-0ubuntu0.24.04.1]
+openssh-server/noble-updates,noble-security 1:9.6p1-3ubuntu13.7 amd64 [upgradable from: 1:9.6p1-3ubuntu13.5]
+libc6/noble-updates,noble-security 2.39-0ubuntu8.4 amd64 [upgradable from: 2.39-0ubuntu8.3]

@@ -11,6 +11,7 @@ use anyhow::{Context, bail};
 use fm_agent::config::{AgentConfig, CONFIG_FILE, DEFAULT_CONFIG_DIR};
 use fm_agent::connection::{AgentIdentity, Connector, run_forever};
 use fm_agent::enroll::{EnrollOptions, enroll};
+use fm_agent::inventory::{Collector, spawn_collector};
 use fm_agent::metrics::SystemMetrics;
 use fm_proto::{EnrollToken, Hostname};
 use tracing_subscriber::EnvFilter;
@@ -105,9 +106,10 @@ async fn run_service(args: &[String]) -> anyhow::Result<()> {
         hostname: local_hostname()?,
     };
     let mut metrics = SystemMetrics::new()?;
+    let (inventory, _collector) = spawn_collector(Collector::system());
     tracing::info!(server = config.server, "fm-agent starting");
     tokio::select! {
-        () = run_forever(&connector, &identity, &mut metrics) => Ok(()),
+        () = run_forever(&connector, &identity, &mut metrics, &inventory) => Ok(()),
         res = tokio::signal::ctrl_c() => {
             res?;
             tracing::info!("stopping");

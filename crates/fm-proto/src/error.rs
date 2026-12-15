@@ -36,4 +36,7 @@ pub enum ProtoError {
 
     #[error("hostname must be 1-253 characters of [A-Za-z0-9._-]")]
     InvalidHostname,
+
+    #[error("inventory hash must be 64 hex characters")]
+    InvalidInventoryHash,
 }
