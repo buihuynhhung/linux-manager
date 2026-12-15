@@ -1,0 +1,259 @@
+# Thiết kế hệ thống quản lý máy Ubuntu bằng Rust
+
+> Bản Markdown của tài liệu thiết kế, xuất ngày 2026-12-15. Bản gốc trên Claude Docs có thể đã được cập nhật sau ngày này.
+
+## Mục tiêu và phạm vi
+
+Tự xây một hệ thống quản lý máy Ubuntu bằng Rust cho dưới 50 máy trạm. Có hai thành phần: một server chạy dưới dạng một binary duy nhất, và một agent cài trên mỗi máy. Không phụ thuộc Landscape, Ubuntu Pro hay Fleet.
+
+Chức năng của bản đầu tiên:
+
+- Xem máy nào online, máy nào offline, và lần cuối máy liên lạc là lúc nào.
+- Xem cấu hình phần cứng và hệ điều hành của từng máy.
+- Xem danh sách phần mềm đã cài (gói deb và snap).
+- Biết máy nào có bản cập nhật đang chờ hoặc cần khởi động lại, rồi bấm để cập nhật.
+- Restart hoặc shutdown máy từ trang quản lý.
+
+Tiêu chí thiết kế:
+
+- **Gọn**: server và agent đều là binary tĩnh. Server không cần DB riêng hay web server riêng.
+- **Nhanh**: thông tin trạng thái lên giao diện trong vài giây; lệnh tới máy ngay khi máy đang online.
+- **Hiệu quả**: agent dùng dưới 20 MB RAM và gần như không tốn CPU khi rảnh.
+
+Ngoài phạm vi bản đầu: điều khiển màn hình từ xa, giám sát hiệu năng dài hạn bằng biểu đồ, và các hệ điều hành khác Ubuntu.
+
+## Kiến trúc tổng quan
+
+Agent tự kết nối ra server; server không bao giờ gọi vào máy trạm.
+
+```
+                    +-------------------- fm-server (1 binary, Docker Compose) ----+
+ +-----------+ HTTPS|  +--------------------------------------------+              |
+ |  Admin    |------+->|  Web UI + API · cổng 443                   |              |
+ |trình duyệt|      |  |  đăng nhập + TOTP, đẩy cập nhật qua SSE    |              |
+ +-----------+      |  +--------------------------------------------+              |
+                    |                     | lệnh                                   |
+                    |                     v                                        |
+                    |  +--------------------------------------------+   WebSocket  |   +----------------+
+                    |  |  Agent gateway · cổng 8443                 |<--- mTLS ----+---| Máy trong LAN  |
+                    |  |  mTLS, presence, hàng đợi lệnh             |<--- mTLS ----+-+ | fm-agent       |
+                    |  +--------------------------------------------+              | | +----------------+
+                    |                     | ghi trạng thái                         | | +----------------+
+                    |                     v                                        | +-| Máy ở xa       |
+                    |  +--------------------------------------------+              |   | fm-agent, VPN  |
+                    |  |  SQLite · fm.db                            |              |   +----------------+
+                    |  |  máy, inventory, gói, lệnh, audit          |              |
+                    |  +--------------------------------------------+              |
+                    +--------------------------------------------------------------+
+                                                         Máy trạm không mở port nào
+```
+
+Server là một binary chứa web UI, gateway cho agent và SQLite. Mọi agent, kể cả trên máy ở xa nối qua VPN, tự mở kết nối mTLS ra cổng 8443. Admin chỉ thao tác qua trang web ở cổng 443.
+
+## Agent (`fm-agent`)
+
+Agent là một binary Rust duy nhất, chạy dưới dạng service systemd với quyền root, và tự mở kết nối ra server. Server không bao giờ chủ động kết nối vào máy, nên máy trạm không cần mở port nào.
+
+Agent làm năm việc:
+
+1. **Giữ kết nối**: một WebSocket qua TLS tới server. Mất kết nối, ví dụ khi máy rớt VPN, thì agent thử lại sau 1, 2, 4… giây, tối đa 60 giây.
+2. **Heartbeat**: mỗi 30 giây gửi tải CPU, RAM, dung lượng đĩa, uptime, IP và tên người đang đăng nhập.
+3. **Thu thập inventory** khi khởi động và mỗi 6 giờ, hoặc khi server yêu cầu: phần cứng, hệ điều hành, gói deb và snap, bản cập nhật đang chờ, có cần khởi động lại không. Agent chỉ gửi khi dữ liệu thay đổi so với lần trước (so bằng hash).
+4. **Thực thi lệnh** nằm trong danh sách cố định: `refresh`, `update`, `reboot`, `shutdown`. Agent không chạy shell tùy ý.
+5. **Báo kết quả**: trả về trạng thái, mã thoát, và tối đa 64 KB log của mỗi lệnh.
+
+| Dữ liệu | Nguồn trên máy | Crate / cách đọc |
+| --- | --- | --- |
+| CPU, RAM, đĩa, uptime | `/proc`, `statvfs` | `sysinfo` |
+| Hãng, model, serial, BIOS | `/sys/class/dmi/id/*` | đọc file trực tiếp |
+| Hệ điều hành, kernel | `/etc/os-release`, `uname` | `os-release`, `nix` |
+| Mạng (IP, MAC) | netlink | `sysinfo` |
+| Gói deb | `/var/lib/dpkg/status` | tự parse, không gọi tiến trình con |
+| Gói snap | `/run/snapd.socket` (REST) | `hyper` qua Unix socket |
+| Bản cập nhật đang chờ | `apt list --upgradable` | tiến trình con, chạy sau `apt-get update` |
+| Cần khởi động lại | `/var/run/reboot-required` | kiểm tra file tồn tại |
+| Người đang đăng nhập | `loginctl` / utmp | `utmpx` |
+
+Các crate chính: `tokio` (async runtime), `tokio-tungstenite` + `rustls` (WebSocket qua TLS), `serde` + `serde_json` (đóng gói tin nhắn), `sysinfo`, `tracing` (ghi log ra journald).
+
+Cấu hình nằm ở `/etc/fm-agent/config.toml`, chỉ gồm địa chỉ server và đường dẫn chứng chỉ. Binary build cho `x86_64-unknown-linux-musl` để chạy được trên mọi bản Ubuntu mà không phụ thuộc phiên bản glibc.
+
+## Server và Web UI (`fm-server`)
+
+Server là một binary Rust duy nhất, chứa cả API, web UI và SQLite. Server mở hai cổng, tách riêng để firewall và chứng chỉ quản lý độc lập:
+
+| Cổng | Dành cho | Xác thực |
+| --- | --- | --- |
+| 8443 | Agent kết nối WebSocket vào | mTLS: mỗi máy có chứng chỉ client riêng |
+| 443 | Admin mở trang quản lý | Đăng nhập (tài khoản + mật khẩu + TOTP) |
+
+Các thành phần bên trong:
+
+- **Gateway agent**: nhận WebSocket, xác định máy theo chứng chỉ client, và giữ danh sách các kết nối đang mở trong RAM.
+- **Bộ quản lý presence**: máy đang có kết nối thì online. Quá 90 giây không có heartbeat thì đánh dấu offline và đóng kết nối.
+- **Hàng đợi lệnh**: lệnh admin tạo ra được ghi vào SQLite trước rồi mới gửi xuống máy. Máy đang offline thì lệnh chờ, và được gửi khi máy kết nối lại, trừ khi đã quá hạn.
+- **API cho web**: REST JSON để lấy danh sách máy, chi tiết máy, tạo lệnh và xem lịch sử. Dùng Server-Sent Events để đẩy thay đổi lên trình duyệt ngay, không phải tải lại trang.
+- **Web UI**: HTML render phía server, thêm htmx cho phần tương tác. Toàn bộ được nhúng vào binary bằng `rust-embed`, không cần Node khi build hay chạy.
+
+Các màn hình chính:
+
+1. **Danh sách máy**: tên, trạng thái online/offline, lần cuối liên lạc, phiên bản Ubuntu, số bản cập nhật đang chờ, có cần khởi động lại không. Lọc được theo trạng thái và theo tag (phòng ban, vị trí).
+2. **Chi tiết máy**: phần cứng, hệ điều hành, mạng, danh sách phần mềm có ô tìm kiếm, và các nút Cập nhật / Restart / Shutdown.
+3. **Thao tác hàng loạt**: chọn nhiều máy rồi gửi cùng một lệnh.
+4. **Lịch sử**: ai làm gì, lên máy nào, lúc nào, kết quả ra sao.
+
+Các crate chính: `axum` (HTTP và WebSocket), `rustls` (TLS và mTLS), `sqlx` với SQLite (truy vấn được kiểm tra lúc biên dịch, kèm migration), `askama` (template HTML), `rust-embed` (nhúng file tĩnh), `argon2` + `totp-rs` (đăng nhập).
+
+## Giao thức agent – server
+
+Agent và server nói chuyện qua một WebSocket duy nhất, chạy trên mTLS ở cổng 8443. Mỗi tin nhắn là một khung JSON có trường `type` và `v` (phiên bản giao thức). Với dưới 50 máy thì JSON đủ nhẹ, lại dễ đọc khi cần gỡ lỗi.
+
+| Chiều | `type` | Nội dung chính | Khi nào gửi |
+| --- | --- | --- | --- |
+| Agent → Server | `hello` | phiên bản agent, hostname, hash của inventory gần nhất | Ngay sau khi kết nối |
+| Agent → Server | `heartbeat` | CPU, RAM, đĩa, uptime, IP, người đang đăng nhập | Mỗi 30 giây |
+| Agent → Server | `inventory` | phần cứng, hệ điều hành, gói, bản cập nhật, cần khởi động lại | Khi hash thay đổi hoặc server yêu cầu |
+| Agent → Server | `cmd_ack` | `cmd_id`, đã nhận | Ngay khi nhận lệnh |
+| Agent → Server | `cmd_result` | `cmd_id`, trạng thái, mã thoát, log (tối đa 64 KB) | Khi lệnh chạy xong |
+| Server → Agent | `welcome` | thời gian server, chu kỳ heartbeat | Đáp lại `hello` |
+| Server → Agent | `command` | `cmd_id`, `action`, tham số, hạn chót | Khi admin bấm, hoặc khi máy kết nối lại mà còn lệnh đang chờ |
+
+Các quy tắc:
+
+- **Không chạy lặp**: mỗi lệnh có `cmd_id` là UUID. Agent ghi các `cmd_id` đã chạy vào `/var/lib/fm-agent/done.log`, nên một lệnh bị gửi lại sau khi mất kết nối sẽ không chạy lần hai.
+- **Hạn chót**: lệnh quá hạn thì bị bỏ, không chạy. Mặc định: `reboot` và `shutdown` hết hạn sau 15 phút, `update` sau 24 giờ.
+- **Tham số của `action`**: `update` có `mode` = `security` hoặc `all`. `reboot` và `shutdown` có `delay_min` (0–30) và `message` để báo cho người đang dùng máy. `message` tối đa 500 byte và không chứa ký tự điều khiển ngoài xuống dòng. Trên dây, `action` và `params` nằm cùng cấp với `cmd_id` và `expires_at` (Unix giây), ví dụ `{"type":"command","v":1,"cmd_id":"…","expires_at":1765790000,"action":"reboot","params":{"delay_min":5,"message":"…"}}`; `refresh` không có `params`.
+- **Phạm vi các trường khác**: `heartbeat_interval_s` trong `welcome` nằm trong 5–300 giây; `cpu_pct` trong `heartbeat` là số hữu hạn 0–100; `log` trong `cmd_result` tối đa 64 KiB (agent giữ phần cuối nếu dài hơn). Giá trị sai bị từ chối ngay khi deserialize (`fm-proto`).
+- **Hai chiều tách biệt**: tin nhắn Agent → Server và Server → Agent là hai kiểu riêng, nên một bên không nhận nhầm tin nhắn của chiều kia.
+- **Lệch phiên bản**: server chấp nhận agent cũ hơn tối đa một phiên bản giao thức, và hiển thị cảnh báo trên giao diện.
+
+## Lược đồ dữ liệu SQLite
+
+Toàn bộ dữ liệu nằm trong một file `fm.db` có 8 bảng, chạy ở chế độ WAL để đọc và ghi cùng lúc mà không khóa nhau. Heartbeat chỉ cập nhật trạng thái mới nhất, không lưu lịch sử, nên với 50 máy file cũng chỉ vài chục MB.
+
+| Bảng | Cột chính | Ghi chú |
+| --- | --- | --- |
+| `machines` | `id`, `hostname`, `cert_fingerprint`, `tags`, `enrolled_at`, `last_seen`, `online`, `agent_version` | Mỗi máy một dòng |
+| `machine_state` | `machine_id`, `cpu_pct`, `mem_used`, `disk_json`, `uptime`, `ip`, `logged_user`, `updated_at` | Ghi đè sau mỗi heartbeat |
+| `inventory` | `machine_id`, `hash`, `hw_json`, `os_json`, `updates_count`, `security_updates`, `reboot_required`, `collected_at` | Ghi đè khi hash thay đổi |
+| `packages` | `machine_id`, `name`, `version`, `source` (deb/snap) | Thay cả bộ khi inventory đổi; có index theo `name` để tìm máy nào cài gì |
+| `commands` | `id`, `machine_id`, `action`, `params_json`, `status`, `created_by`, `created_at`, `expires_at`, `finished_at`, `exit_code`, `log` | `status`: pending → sent → running → done / failed / expired |
+| `users` | `id`, `username`, `password_hash`, `totp_secret`, `role` | `role`: admin hoặc viewer |
+| `audit_log` | `id`, `ts`, `user_id`, `action`, `target`, `detail` | Chỉ thêm, không sửa, không xóa |
+| `enroll_tokens` | `token_hash`, `expires_at`, `used_by` | Mỗi token dùng được một lần |
+
+Một số truy vấn cần nhanh, được hỗ trợ bằng index:
+
+- Danh sách máy kèm số bản cập nhật: `machines` JOIN `inventory`.
+- Máy nào cài phần mềm X: index trên `packages(name)`.
+- Lệnh đang chờ của một máy khi nó kết nối lại: index trên `commands(machine_id, status)`.
+
+## Luồng chức năng chính
+
+**Online / offline.** Máy có kết nối WebSocket đang mở thì là online. Quá 90 giây không có heartbeat thì chuyển sang offline. Máy ở xa rớt VPN sẽ hiện offline, kèm thời điểm liên lạc lần cuối. Khi VPN nối lại, agent tự kết nối lại và máy online trở lại sau vài giây.
+
+**Thu thập inventory.** Agent tính hash của toàn bộ inventory và chỉ gửi khi hash khác lần trước. Nút "Làm mới" trên giao diện gửi lệnh `refresh` để buộc agent thu lại ngay.
+
+**Cập nhật** (`update`):
+
+1. Agent kiểm tra khóa dpkg. Nếu `unattended-upgrades` hoặc người dùng đang chạy apt thì chờ, tối đa 10 phút.
+2. Chạy `apt-get update`.
+3. Chạy `apt-get -y -o Dpkg::Options::=--force-confold dist-upgrade` với `DEBIAN_FRONTEND=noninteractive`. Nếu `mode` = `security` thì chỉ cài các bản vá bảo mật, dùng `unattended-upgrade`.
+4. Chạy `snap refresh`.
+5. Thu lại inventory và gửi `cmd_result` kèm log. Nếu cần khởi động lại, giao diện hiện cờ báo nhưng không tự restart.
+
+**Restart / Shutdown** (`reboot`, `shutdown`):
+
+1. Admin chọn thời gian chờ 0–30 phút và lời nhắn, rồi xác nhận lần hai trên giao diện.
+2. Agent gửi thông báo tới phiên desktop của người đang dùng máy (qua `notify-send` dưới user đó) và gửi `cmd_ack`.
+3. Hết thời gian chờ, agent gửi `cmd_result` trước, rồi mới gọi `systemctl reboot` hoặc `systemctl poweroff`.
+4. Với restart: khi agent kết nối lại sau khi máy khởi động, server ghi nhận lệnh đã hoàn tất.
+
+**Máy offline lúc admin bấm.** Lệnh nằm ở trạng thái `pending`. Khi máy kết nối lại trước hạn chót thì lệnh được gửi xuống; quá hạn thì chuyển sang `expired` và hiện trong lịch sử. Không có chức năng Wake-on-LAN, vì máy ở xa nằm ngoài mạng LAN của công ty.
+
+## Bảo mật
+
+Server có quyền ra lệnh cho mọi máy, nên chiếm được server là chiếm được cả 50 máy. Vì vậy server chỉ mở ra mạng nội bộ và VPN, không mở ra internet, và mọi lớp đều phải xác thực.
+
+**Đăng ký máy (enrollment):**
+
+1. Admin tạo một token đăng ký trên giao diện. Token dùng một lần và hết hạn sau 24 giờ.
+2. Cài agent bằng `fm-agent enroll --server fm.cba-ops:8443 --token <token>`. Agent tự sinh khóa riêng (ed25519) ngay trên máy và gửi yêu cầu cấp chứng chỉ (CSR) kèm token.
+3. Server ký chứng chỉ client bằng CA nội bộ của nó, hạn 1 năm. Khóa riêng không bao giờ rời khỏi máy.
+4. Gỡ máy: admin thu hồi trên giao diện. Server xóa fingerprint khỏi bảng `machines` và đóng kết nối ngay.
+
+**Kênh agent – server:**
+
+- Hai chiều đều xác thực bằng mTLS (TLS 1.3, `rustls`). Agent chỉ tin CA của server được ghim trong file cấu hình, không tin CA của hệ thống.
+- Agent không có lệnh nào chạy shell tùy ý. Chỉ có 4 `action` cố định, và tham số được kiểm tra theo kiểu dữ liệu (ví dụ `delay_min` phải nằm trong 0–30).
+
+**Trang quản lý:**
+
+- Đăng nhập bằng mật khẩu (băm bằng argon2id) cộng TOTP. Session cookie có cờ `HttpOnly`, `Secure`, `SameSite=Strict`, hết hạn sau 8 giờ.
+- Hai vai trò: `viewer` chỉ được xem, `admin` được ra lệnh.
+- Lệnh `reboot`, `shutdown`, và mọi thao tác hàng loạt đều phải xác nhận lần hai.
+- Mọi thao tác ghi vào `audit_log`, gồm ai, lúc nào, trên máy nào và tham số gì.
+
+**Mạng:**
+
+- Cổng 443 và 8443 chỉ mở cho mạng LAN và dải IP của VPN, chặn từ WAN trên firewall.
+- Server chạy bằng user không phải root bên trong container, filesystem của container ở chế độ read-only trừ volume `/data`.
+
+## Triển khai và vận hành
+
+Server cần 1 vCPU, 512 MB RAM và 5 GB đĩa, chạy trên máy chủ nội bộ mà cả mạng LAN lẫn VPN đều truy cập được.
+
+**Server** — chạy trong Docker Compose:
+
+- Một service trong Docker Compose, image chứa binary `fm-server` và chạy bằng user không phải root.
+- Dữ liệu, gồm `fm.db` và CA nội bộ, nằm trong volume mount vào `/data`.
+
+Lần chạy đầu, server tự tạo CA nội bộ, chứng chỉ cho chính nó, và tài khoản admin đầu tiên (in mật khẩu tạm ra log).
+
+**Agent**:
+
+- Phát hành dưới dạng gói `.deb` (build bằng `cargo-deb`), kèm unit systemd.
+- Cài hàng loạt bằng một script ngắn hoặc Ansible: `apt install ./fm-agent.deb && fm-agent enroll ...`.
+- Cập nhật agent: server phát gói `.deb` mới, agent tải về, kiểm tra chữ ký rồi tự cài. Phần này làm ở giai đoạn 3.
+
+**Backup và giám sát:**
+
+- Chạy `sqlite3 fm.db ".backup"` mỗi đêm qua systemd timer trên host, giữ 14 bản. Cách khác là dùng `litestream` để sao chép liên tục sang một nơi khác.
+- Thư mục CA (`/data/ca/` trong volume) phải backup riêng và cất ở nơi an toàn. Mất CA thì phải đăng ký lại toàn bộ máy.
+- Server mở `/healthz` để giám sát từ bên ngoài (dùng làm healthcheck của Compose), và ghi log ra stdout.
+
+**Build:**
+
+- Một workspace Cargo gồm 3 crate: `fm-proto` (các kiểu tin nhắn dùng chung), `fm-agent`, `fm-server`.
+- Build target `x86_64-unknown-linux-musl` bằng `cross` hoặc `cargo-zigbuild`, cấu hình `opt-level="z"`, `lto = true`, `strip = true`.
+- Dự kiến kích thước: agent khoảng 5 MB, server khoảng 15 MB.
+
+## Lộ trình
+
+Chia làm 3 giai đoạn, ước tính khoảng 7 tuần cho một người quen Rust. Mỗi giai đoạn kết thúc bằng bản chạy thử trên 2–3 máy thật, trong đó có ít nhất một máy ở xa nối qua VPN.
+
+1. **Giai đoạn 1 – Nhìn thấy (khoảng 3 tuần)**: workspace Cargo, crate `fm-proto`, WebSocket mTLS, quy trình đăng ký máy, heartbeat, online/offline, inventory (phần cứng, hệ điều hành, gói, bản cập nhật), danh sách máy và trang chi tiết máy, đăng nhập.
+   - Đạt khi: thấy đúng trạng thái và inventory của các máy thử; rút VPN thì máy chuyển offline trong vòng 90 giây.
+2. **Giai đoạn 2 – Điều khiển (khoảng 2 tuần)**: hàng đợi lệnh, các lệnh `refresh`, `update`, `reboot`, `shutdown`, thông báo cho người dùng, xác nhận hai lần, lịch sử và audit log.
+   - Đạt khi: cập nhật và restart thành công trên máy thử, kể cả lệnh tạo lúc máy offline rồi chạy khi máy online lại.
+3. **Giai đoạn 3 – Vận hành (khoảng 2 tuần)**: thao tác hàng loạt, tag và bộ lọc, tìm máy theo phần mềm, tự cập nhật agent, backup tự động, vai trò viewer, đóng gói `.deb`.
+   - Đạt khi: triển khai lên toàn bộ máy Ubuntu của công ty.
+
+## Rủi ro và câu hỏi mở
+
+| Rủi ro | Ảnh hưởng | Cách xử lý |
+| --- | --- | --- |
+| Server bị chiếm | Kẻ tấn công điều khiển được mọi máy | Chỉ mở cho LAN và VPN, đăng nhập có TOTP, agent chỉ nhận lệnh trong danh sách cố định |
+| Mất CA hoặc file DB | Phải đăng ký lại toàn bộ máy | Backup CA riêng, backup DB mỗi đêm |
+| `apt` treo hoặc lỗi giữa chừng | Máy ở trạng thái gói dở dang | Chờ khóa dpkg, đặt timeout, chạy `dpkg --configure -a` khi lần trước bị ngắt, gửi log về |
+| Restart khi người dùng đang làm việc | Mất dữ liệu chưa lưu | Báo trước, thời gian chờ tùy chọn, xác nhận hai lần |
+| Máy ở xa ít khi nối VPN | Lệnh hết hạn, inventory cũ | Hiển thị rõ "lần cuối liên lạc"; đặt hạn chót dài hơn cho `update` |
+| Xung đột với `unattended-upgrades` | Hai tiến trình tranh khóa apt | Chờ khóa; cân nhắc tắt auto-upgrade khi đã quản lý tập trung |
+
+Câu hỏi mở:
+
+- [ ] Server đặt ở máy chủ nào, và tên miền nội bộ là gì (ví dụ `fm.cba-ops`)?
+- [ ] Dải IP của VPN là gì, để mở firewall cho cổng 443 và 8443?
+- [ ] Có cần đăng nhập bằng tài khoản LDAP/AD của công ty, hay tài khoản riêng của hệ thống là đủ?
+- [ ] Các máy hiện có đang bật `unattended-upgrades` không, và có giữ lại không?
+- [ ] Các máy chạy những bản Ubuntu nào (22.04, 24.04)?

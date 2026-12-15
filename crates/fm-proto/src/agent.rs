@@ -1,0 +1,141 @@
+//! Tin nhắn chiều Agent → Server.
+
+use std::net::IpAddr;
+
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::bounded::{CpuPct, LogText};
+
+/// Mọi tin nhắn agent gửi lên server. Trường `type` chọn biến thể.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum AgentMessage {
+    Hello(Hello),
+    Heartbeat(Heartbeat),
+    /// Đóng hộp vì lớn hơn nhiều so với các biến thể khác; JSON không đổi.
+    Inventory(Box<Inventory>),
+    CmdAck(CmdAck),
+    CmdResult(CmdResult),
+}
+
+/// Gửi ngay sau khi kết nối.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hello {
+    pub agent_version: String,
+    pub hostname: String,
+    /// Hash của inventory gần nhất đã gửi; `None` nếu chưa từng gửi.
+    pub inventory_hash: Option<String>,
+}
+
+/// Gửi mỗi chu kỳ heartbeat (mặc định 30 giây).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Heartbeat {
+    pub cpu_pct: CpuPct,
+    /// Byte.
+    pub mem_used: u64,
+    /// Byte.
+    pub mem_total: u64,
+    pub disks: Vec<DiskUsage>,
+    pub uptime_s: u64,
+    pub ips: Vec<IpAddr>,
+    pub logged_users: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiskUsage {
+    pub mount: String,
+    /// Byte.
+    pub total: u64,
+    /// Byte.
+    pub used: u64,
+}
+
+/// Gửi khi hash thay đổi hoặc khi server yêu cầu (`refresh`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Inventory {
+    pub hash: String,
+    pub hardware: Hardware,
+    pub os: OsInfo,
+    pub network: Vec<NetIface>,
+    pub packages: Vec<Package>,
+    pub updates: Vec<PendingUpdate>,
+    pub reboot_required: bool,
+}
+
+/// Các trường đọc từ `/sys/class/dmi/id/*` có thể thiếu (máy ảo), nên là `Option`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hardware {
+    pub vendor: Option<String>,
+    pub model: Option<String>,
+    pub serial: Option<String>,
+    pub bios_version: Option<String>,
+    pub bios_date: Option<String>,
+    pub cpu_model: String,
+    pub cpu_cores: u32,
+    /// Byte.
+    pub mem_total: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OsInfo {
+    /// `ID` trong `/etc/os-release`, ví dụ `ubuntu`.
+    pub id: String,
+    /// `VERSION_ID`, ví dụ `24.04`.
+    pub version_id: String,
+    pub pretty_name: String,
+    pub kernel: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetIface {
+    pub name: String,
+    pub mac: Option<String>,
+    pub ips: Vec<IpAddr>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Package {
+    pub name: String,
+    pub version: String,
+    pub source: PackageSource,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PackageSource {
+    Deb,
+    Snap,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingUpdate {
+    pub name: String,
+    /// Phiên bản sẽ được cài.
+    pub version: String,
+    pub security: bool,
+}
+
+/// Gửi ngay khi nhận `command`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CmdAck {
+    pub cmd_id: Uuid,
+}
+
+/// Gửi khi lệnh chạy xong (hoặc bị bỏ vì quá hạn).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CmdResult {
+    pub cmd_id: Uuid,
+    pub status: ResultStatus,
+    pub exit_code: Option<i32>,
+    pub log: LogText,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResultStatus {
+    Done,
+    Failed,
+    /// Lệnh tới agent khi đã quá hạn chót nên không chạy.
+    Expired,
+}

@@ -1,0 +1,282 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::fmt::Debug;
+use std::net::IpAddr;
+
+use fm_proto::*;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+
+const CMD_ID: &str = "4f1c2a8e-9b7d-4e3a-8c51-0d2f6e7a9b10";
+
+fn cmd_id() -> Uuid {
+    Uuid::parse_str(CMD_ID).unwrap()
+}
+
+fn ip(s: &str) -> IpAddr {
+    s.parse().unwrap()
+}
+
+/// Serialize → deserialize, so sánh bằng, rồi trả về JSON để kiểm tra hình dạng.
+fn roundtrip<T>(value: &T) -> Value
+where
+    T: Serialize + DeserializeOwned + PartialEq + Debug,
+{
+    let text = serde_json::to_string(value).unwrap();
+    let back: T = serde_json::from_str(&text).unwrap();
+    assert_eq!(&back, value, "round-trip mismatch, json: {text}");
+    serde_json::from_str(&text).unwrap()
+}
+
+fn agent(msg: AgentMessage) -> Value {
+    let json = roundtrip(&AgentFrame::new(msg));
+    assert_eq!(json["v"], json!(PROTO_VERSION));
+    json
+}
+
+fn server(msg: ServerMessage) -> Value {
+    let json = roundtrip(&ServerFrame::new(msg));
+    assert_eq!(json["v"], json!(PROTO_VERSION));
+    json
+}
+
+fn command(action: Action) -> Value {
+    let json = server(ServerMessage::Command(Command {
+        cmd_id: cmd_id(),
+        expires_at: 1_765_790_000,
+        action,
+    }));
+    assert_eq!(json["type"], "command");
+    assert_eq!(json["cmd_id"], CMD_ID);
+    assert_eq!(json["expires_at"], 1_765_790_000);
+    json
+}
+
+fn power(delay: u8, message: &str) -> PowerParams {
+    PowerParams {
+        delay_min: DelayMin::new(delay).unwrap(),
+        message: NotifyMessage::new(message.to_owned()).unwrap(),
+    }
+}
+
+#[test]
+fn hello() {
+    let json = agent(AgentMessage::Hello(Hello {
+        agent_version: "0.1.0".into(),
+        hostname: "ws-ketoan-01".into(),
+        inventory_hash: Some("sha256:abcd".into()),
+    }));
+    assert_eq!(json["type"], "hello");
+    assert_eq!(json["hostname"], "ws-ketoan-01");
+
+    // Lần đầu chưa có inventory.
+    agent(AgentMessage::Hello(Hello {
+        agent_version: "0.1.0".into(),
+        hostname: "ws-new".into(),
+        inventory_hash: None,
+    }));
+}
+
+#[test]
+fn heartbeat() {
+    let json = agent(AgentMessage::Heartbeat(Heartbeat {
+        cpu_pct: CpuPct::new(12.5).unwrap(),
+        mem_used: 3_221_225_472,
+        mem_total: 8_589_934_592,
+        disks: vec![DiskUsage {
+            mount: "/".into(),
+            total: 256_000_000_000,
+            used: 98_000_000_000,
+        }],
+        uptime_s: 86_400,
+        ips: vec![ip("10.8.0.12"), ip("fe80::1")],
+        logged_users: vec!["hung".into()],
+    }));
+    assert_eq!(json["type"], "heartbeat");
+    assert_eq!(json["cpu_pct"], 12.5);
+    assert_eq!(json["ips"][0], "10.8.0.12");
+}
+
+#[test]
+fn inventory() {
+    let json = agent(AgentMessage::Inventory(Box::new(Inventory {
+        hash: "sha256:abcd".into(),
+        hardware: Hardware {
+            vendor: Some("Dell Inc.".into()),
+            model: Some("OptiPlex 7090".into()),
+            serial: Some("ABC1234".into()),
+            bios_version: Some("1.20.0".into()),
+            bios_date: Some("2024-05-01".into()),
+            cpu_model: "Intel(R) Core(TM) i5-10500".into(),
+            cpu_cores: 12,
+            mem_total: 17_179_869_184,
+        },
+        os: OsInfo {
+            id: "ubuntu".into(),
+            version_id: "24.04".into(),
+            pretty_name: "Ubuntu 24.04.1 LTS".into(),
+            kernel: "6.8.0-45-generic".into(),
+        },
+        network: vec![NetIface {
+            name: "enp3s0".into(),
+            mac: Some("aa:bb:cc:dd:ee:ff".into()),
+            ips: vec![ip("192.168.1.20")],
+        }],
+        packages: vec![
+            Package {
+                name: "openssh-server".into(),
+                version: "1:9.6p1-3ubuntu13".into(),
+                source: PackageSource::Deb,
+            },
+            Package {
+                name: "firefox".into(),
+                version: "133.0".into(),
+                source: PackageSource::Snap,
+            },
+        ],
+        updates: vec![PendingUpdate {
+            name: "openssl".into(),
+            version: "3.0.13-0ubuntu3.4".into(),
+            security: true,
+        }],
+        reboot_required: true,
+    })));
+    assert_eq!(json["type"], "inventory");
+    assert_eq!(json["packages"][1]["source"], "snap");
+    assert_eq!(json["reboot_required"], true);
+}
+
+#[test]
+fn inventory_virtual_machine_without_dmi() {
+    agent(AgentMessage::Inventory(Box::new(Inventory {
+        hash: "h".into(),
+        hardware: Hardware {
+            vendor: None,
+            model: None,
+            serial: None,
+            bios_version: None,
+            bios_date: None,
+            cpu_model: "QEMU Virtual CPU".into(),
+            cpu_cores: 2,
+            mem_total: 2_147_483_648,
+        },
+        os: OsInfo {
+            id: "ubuntu".into(),
+            version_id: "22.04".into(),
+            pretty_name: "Ubuntu 22.04.5 LTS".into(),
+            kernel: "5.15.0-1-generic".into(),
+        },
+        network: vec![],
+        packages: vec![],
+        updates: vec![],
+        reboot_required: false,
+    })));
+}
+
+#[test]
+fn cmd_ack() {
+    let json = agent(AgentMessage::CmdAck(CmdAck { cmd_id: cmd_id() }));
+    assert_eq!(json["type"], "cmd_ack");
+    assert_eq!(json["cmd_id"], CMD_ID);
+}
+
+#[test]
+fn cmd_result() {
+    for (status, exit_code, name) in [
+        (ResultStatus::Done, Some(0), "done"),
+        (ResultStatus::Failed, Some(100), "failed"),
+        (ResultStatus::Expired, None, "expired"),
+    ] {
+        let json = agent(AgentMessage::CmdResult(CmdResult {
+            cmd_id: cmd_id(),
+            status,
+            exit_code,
+            log: LogText::new("Reading package lists...\nDone\n".into()).unwrap(),
+        }));
+        assert_eq!(json["type"], "cmd_result");
+        assert_eq!(json["status"], name);
+    }
+}
+
+#[test]
+fn welcome() {
+    let json = server(ServerMessage::Welcome(Welcome {
+        server_time: 1_765_789_000,
+        heartbeat_interval_s: HeartbeatInterval::new(30).unwrap(),
+    }));
+    assert_eq!(json["type"], "welcome");
+    assert_eq!(json["heartbeat_interval_s"], 30);
+}
+
+#[test]
+fn command_refresh() {
+    let json = command(Action::Refresh);
+    assert_eq!(json["action"], "refresh");
+    assert!(json.get("params").is_none());
+}
+
+#[test]
+fn command_update() {
+    for (mode, name) in [(UpdateMode::Security, "security"), (UpdateMode::All, "all")] {
+        let json = command(Action::Update(UpdateParams { mode }));
+        assert_eq!(json["action"], "update");
+        assert_eq!(json["params"]["mode"], name);
+    }
+}
+
+#[test]
+fn command_reboot() {
+    let json = command(Action::Reboot(power(5, "Máy sẽ khởi động lại để bảo trì")));
+    assert_eq!(json["action"], "reboot");
+    assert_eq!(json["params"]["delay_min"], 5);
+    assert_eq!(json["params"]["message"], "Máy sẽ khởi động lại để bảo trì");
+}
+
+#[test]
+fn command_shutdown() {
+    let json = command(Action::Shutdown(power(0, "")));
+    assert_eq!(json["action"], "shutdown");
+    assert_eq!(json["params"]["delay_min"], 0);
+}
+
+/// JSON viết tay đúng định dạng ngoài dây phải parse được, không chỉ đối xứng.
+#[test]
+fn parses_hand_written_wire_format() {
+    let frame: ServerFrame = serde_json::from_str(&format!(
+        r#"{{"type":"command","v":1,"cmd_id":"{CMD_ID}","expires_at":1765790000,
+            "action":"reboot","params":{{"delay_min":30,"message":"Bảo trì"}}}}"#
+    ))
+    .unwrap();
+    assert_eq!(frame.v, 1);
+    let ServerMessage::Command(cmd) = frame.msg else {
+        panic!("expected command, got {:?}", frame.msg);
+    };
+    assert_eq!(cmd.cmd_id, cmd_id());
+    assert_eq!(cmd.action, Action::Reboot(power(30, "Bảo trì")));
+
+    let frame: ServerFrame = serde_json::from_str(&format!(
+        r#"{{"type":"command","v":1,"cmd_id":"{CMD_ID}","expires_at":0,"action":"refresh"}}"#
+    ))
+    .unwrap();
+    assert!(matches!(
+        frame.msg,
+        ServerMessage::Command(Command {
+            action: Action::Refresh,
+            ..
+        })
+    ));
+
+    let frame: AgentFrame = serde_json::from_str(
+        r#"{"type":"hello","v":1,"agent_version":"0.1.0","hostname":"ws1","inventory_hash":null}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        frame.msg,
+        AgentMessage::Hello(Hello {
+            agent_version: "0.1.0".into(),
+            hostname: "ws1".into(),
+            inventory_hash: None,
+        })
+    );
+}
