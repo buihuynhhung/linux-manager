@@ -1,7 +1,12 @@
 //! CA nội bộ: tạo lần chạy đầu, cấp chứng chỉ server và ký chứng chỉ client.
 //!
-//! Mọi khóa đều là ed25519. Khóa riêng của CA nằm trong `<data>/ca/ca.key`
-//! (quyền 0600) và không bao giờ được ghi log.
+//! Có hai CA trong `<data>/ca/`:
+//! - `ca.crt`/`ca.key` (ed25519): kênh agent ở cổng 8443 — chứng chỉ server và
+//!   chứng chỉ client của máy trạm.
+//! - `web-ca.crt`/`web-ca.key` (ECDSA P-256): chỉ cấp chứng chỉ cho trang quản lý
+//!   ở cổng 443, vì trình duyệt không nhận chứng chỉ ed25519.
+//!
+//! Khóa riêng của CA có quyền 0600 và không bao giờ được ghi log.
 
 use std::fs;
 use std::io::Write;
@@ -11,8 +16,8 @@ use anyhow::{Context, bail};
 use fm_proto::Fingerprint;
 use rcgen::{
     BasicConstraints, CertificateParams, CertificateSigningRequestParams, DistinguishedName,
-    DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair, KeyUsagePurpose, PKCS_ED25519,
-    SerialNumber,
+    DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair, KeyUsagePurpose,
+    PKCS_ECDSA_P256_SHA256, PKCS_ED25519, SerialNumber, SignatureAlgorithm,
 };
 use ring::rand::{SecureRandom, SystemRandom};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
@@ -27,8 +32,30 @@ pub const CLIENT_CERT_VALIDITY: Duration = Duration::days(365);
 /// Lùi `not_before` một chút để chịu được đồng hồ lệch giữa các máy.
 const CLOCK_SKEW: Duration = Duration::hours(1);
 
-const CA_CERT_FILE: &str = "ca.crt";
-const CA_KEY_FILE: &str = "ca.key";
+/// Loại CA: tên file, thuật toán khóa và tên hiển thị.
+struct CaKind {
+    cert_file: &'static str,
+    key_file: &'static str,
+    alg: &'static SignatureAlgorithm,
+    common_name: &'static str,
+}
+
+const AGENT_CA: CaKind = CaKind {
+    cert_file: "ca.crt",
+    key_file: "ca.key",
+    alg: &PKCS_ED25519,
+    common_name: "fm-server internal CA",
+};
+
+/// File chứng chỉ CA web; admin import file này vào trình duyệt.
+pub const WEB_CA_CERT_FILE: &str = "web-ca.crt";
+
+const WEB_CA: CaKind = CaKind {
+    cert_file: WEB_CA_CERT_FILE,
+    key_file: "web-ca.key",
+    alg: &PKCS_ECDSA_P256_SHA256,
+    common_name: "fm-server web CA",
+};
 
 /// SHA-256 của một chứng chỉ DER.
 pub fn fingerprint(der: &[u8]) -> Fingerprint {
@@ -55,6 +82,7 @@ fn random_serial() -> anyhow::Result<SerialNumber> {
 }
 
 pub struct Ca {
+    alg: &'static SignatureAlgorithm,
     cert_pem: String,
     cert_der: CertificateDer<'static>,
     issuer: Issuer<'static, KeyPair>,
@@ -69,18 +97,31 @@ impl std::fmt::Debug for Ca {
 }
 
 impl Ca {
-    /// Đọc CA trong `dir`; nếu chưa có thì tạo mới.
+    /// CA của kênh agent (ed25519) trong `dir`; nếu chưa có thì tạo mới.
     pub fn load_or_create(dir: &Path, now: OffsetDateTime) -> anyhow::Result<Self> {
-        let cert_path = dir.join(CA_CERT_FILE);
-        let key_path = dir.join(CA_KEY_FILE);
+        Self::load_or_create_kind(dir, now, &AGENT_CA)
+    }
+
+    /// CA cho trang quản lý (ECDSA P-256) trong `dir`; nếu chưa có thì tạo mới.
+    pub fn load_or_create_web(dir: &Path, now: OffsetDateTime) -> anyhow::Result<Self> {
+        Self::load_or_create_kind(dir, now, &WEB_CA)
+    }
+
+    fn load_or_create_kind(dir: &Path, now: OffsetDateTime, kind: &CaKind) -> anyhow::Result<Self> {
+        let cert_path = dir.join(kind.cert_file);
+        let key_path = dir.join(kind.key_file);
         match (cert_path.exists(), key_path.exists()) {
-            (true, true) => Self::load(&cert_path, &key_path),
+            (true, true) => Self::load(&cert_path, &key_path, kind),
             (false, false) => {
                 create_private_dir(dir)?;
-                let ca = Self::generate(now)?;
+                let ca = Self::generate(now, kind)?;
                 write_new_file(&key_path, ca.issuer.key().serialize_pem().as_bytes(), true)?;
                 write_new_file(&cert_path, ca.cert_pem.as_bytes(), false)?;
-                tracing::info!(fingerprint = %ca.fingerprint(), "created internal CA");
+                tracing::info!(
+                    name = kind.common_name,
+                    fingerprint = %ca.fingerprint(),
+                    "created CA"
+                );
                 Ok(ca)
             }
             _ => bail!(
@@ -91,25 +132,29 @@ impl Ca {
         }
     }
 
-    fn load(cert_path: &Path, key_path: &Path) -> anyhow::Result<Self> {
+    fn load(cert_path: &Path, key_path: &Path, kind: &CaKind) -> anyhow::Result<Self> {
         let cert_pem = fs::read_to_string(cert_path)
             .with_context(|| format!("read {}", cert_path.display()))?;
         let key_pem =
             fs::read_to_string(key_path).with_context(|| format!("read {}", key_path.display()))?;
         let key = KeyPair::from_pem(&key_pem).context("parse CA key")?;
+        if key.algorithm() != kind.alg {
+            bail!("{} has an unexpected key algorithm", key_path.display());
+        }
         let cert_der = pem_to_der(&cert_pem).context("parse CA certificate")?;
         let issuer = Issuer::from_ca_cert_der(&cert_der, key).context("load CA certificate")?;
         Ok(Self {
+            alg: kind.alg,
             cert_pem,
             cert_der,
             issuer,
         })
     }
 
-    fn generate(now: OffsetDateTime) -> anyhow::Result<Self> {
-        let key = KeyPair::generate_for(&PKCS_ED25519)?;
+    fn generate(now: OffsetDateTime, kind: &CaKind) -> anyhow::Result<Self> {
+        let key = KeyPair::generate_for(kind.alg)?;
         let mut params = CertificateParams::default();
-        params.distinguished_name = dn("fm-server internal CA");
+        params.distinguished_name = dn(kind.common_name);
         // Chỉ ký chứng chỉ lá, không ký CA con.
         params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
         params.key_usages = vec![
@@ -122,6 +167,7 @@ impl Ca {
         params.serial_number = Some(random_serial()?);
         let cert = params.self_signed(&key)?;
         Ok(Self {
+            alg: kind.alg,
             cert_pem: cert.pem(),
             cert_der: cert.der().clone(),
             issuer: Issuer::new(params, key),
@@ -150,7 +196,8 @@ impl Ca {
         if names.is_empty() {
             bail!("server certificate needs at least one name");
         }
-        let key = KeyPair::generate_for(&PKCS_ED25519)?;
+        // Khóa của chứng chỉ server cùng thuật toán với CA.
+        let key = KeyPair::generate_for(self.alg)?;
         // `new` tự phân biệt tên DNS và địa chỉ IP.
         let mut params = CertificateParams::new(names.to_vec())?;
         params.distinguished_name = dn(&names[0]);

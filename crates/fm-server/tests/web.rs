@@ -1,0 +1,917 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+//! Trang quản lý đầu-cuối qua HTTP thật: đăng nhập, TOTP, thiết lập lần đầu,
+//! cookie, chống CSRF, trang máy, tìm phần mềm, SSE; và TLS với CA web P-256.
+
+mod common;
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use common::TempDir;
+use fm_proto::{
+    CpuPct, DiskUsage, Hardware, Heartbeat, Hello, Hostname, Inventory, InventoryHash, NetIface,
+    OsInfo, Package, PackageSource, PendingUpdate,
+};
+use fm_server::auth::{self, LoginLimiter, PasswordHashing};
+use fm_server::pki::Ca;
+use fm_server::presence::StateStore;
+use fm_server::state::SqliteStore;
+use fm_server::web::{self, WebState};
+use fm_server::{db, unix_now};
+use http_body_util::{BodyExt, Full};
+use hyper::body::{Bytes, Incoming};
+use hyper::{Request, Response, StatusCode};
+use hyper_util::rt::TokioIo;
+use rustls::RootCertStore;
+use rustls::pki_types::ServerName;
+use sqlx::SqlitePool;
+use tokio::net::{TcpListener, TcpStream};
+
+struct Web {
+    addr: SocketAddr,
+    pool: SqlitePool,
+    store: SqliteStore,
+    temp_password: String,
+}
+
+async fn start_with(limiter: LoginLimiter) -> Web {
+    let pool = db::open_in_memory().await.unwrap();
+    let store = SqliteStore::new(pool.clone());
+    let mut state = WebState::new(pool.clone(), store.clone());
+    state.hashing = PasswordHashing::insecure_fast_for_tests().unwrap();
+    state.limiter = limiter;
+    let temp_password = auth::ensure_first_admin(&pool, &state.hashing, unix_now())
+        .await
+        .unwrap()
+        .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(web::serve(listener, None, web::router(state)));
+    Web {
+        addr,
+        pool,
+        store,
+        temp_password,
+    }
+}
+
+async fn start() -> Web {
+    start_with(LoginLimiter::default()).await
+}
+
+struct Resp {
+    status: StatusCode,
+    headers: hyper::HeaderMap,
+    body: String,
+}
+
+impl Resp {
+    fn header(&self, name: &str) -> &str {
+        self.headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+    }
+
+    fn location(&self) -> &str {
+        self.header("location")
+    }
+
+    /// Token session trong `Set-Cookie` (chuỗi rỗng nếu cookie bị xóa).
+    fn session(&self) -> Option<String> {
+        let cookie = self.header("set-cookie");
+        let rest = cookie.strip_prefix(&format!("{}=", web::SESSION_COOKIE))?;
+        Some(rest.split(';').next().unwrap_or("").to_owned())
+    }
+}
+
+fn form(fields: &[(&str, &str)]) -> String {
+    let enc = |s: &str| {
+        let mut out = String::new();
+        for b in s.bytes() {
+            if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+                out.push(char::from(b));
+            } else {
+                out.push_str(&format!("%{b:02X}"));
+            }
+        }
+        out
+    };
+    fields
+        .iter()
+        .map(|(k, v)| format!("{}={}", enc(k), enc(v)))
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+async fn send_raw(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    cookie: Option<&str>,
+    extra: &[(&str, &str)],
+    body: Option<String>,
+) -> Response<Incoming> {
+    let tcp = TcpStream::connect(addr).await.unwrap();
+    let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(tcp))
+        .await
+        .unwrap();
+    tokio::spawn(conn);
+    let mut req = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("host", addr.to_string());
+    if let Some(token) = cookie {
+        req = req.header("cookie", format!("{}={token}", web::SESSION_COOKIE));
+    }
+    if body.is_some() {
+        req = req.header("content-type", "application/x-www-form-urlencoded");
+    }
+    for (k, v) in extra {
+        req = req.header(*k, *v);
+    }
+    let req = req
+        .body(Full::new(Bytes::from(body.unwrap_or_default())))
+        .unwrap();
+    sender.send_request(req).await.unwrap()
+}
+
+async fn send(
+    web: &Web,
+    method: &str,
+    path: &str,
+    cookie: Option<&str>,
+    extra: &[(&str, &str)],
+    body: Option<String>,
+) -> Resp {
+    let resp = send_raw(web.addr, method, path, cookie, extra, body).await;
+    let status = resp.status();
+    let headers = resp.headers().clone();
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    Resp {
+        status,
+        headers,
+        body: String::from_utf8_lossy(&bytes).into_owned(),
+    }
+}
+
+async fn get(web: &Web, path: &str, cookie: Option<&str>) -> Resp {
+    send(web, "GET", path, cookie, &[], None).await
+}
+
+async fn post(web: &Web, path: &str, cookie: Option<&str>, fields: &[(&str, &str)]) -> Resp {
+    send(web, "POST", path, cookie, &[], Some(form(fields))).await
+}
+
+fn secret_from_setup_page(body: &str) -> String {
+    let start = body.find(r#"<code class="secret">"#).unwrap() + r#"<code class="secret">"#.len();
+    let end = start + body[start..].find("</code>").unwrap();
+    body[start..end].to_owned()
+}
+
+const NEW_PASSWORD: &str = "a long new password";
+
+/// Đăng nhập lần đầu bằng mật khẩu tạm, đặt mật khẩu mới và TOTP.
+/// Trả (cookie session đầy đủ, TOTP secret).
+async fn first_login(web: &Web) -> (String, String) {
+    let r = post(
+        web,
+        "/login",
+        None,
+        &[("username", "admin"), ("password", &web.temp_password)],
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER);
+    assert_eq!(r.location(), "/setup");
+    let pending = r.session().unwrap();
+
+    let page = get(web, "/setup", Some(&pending)).await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert!(page.body.contains("<svg"), "QR code shown");
+    let secret = secret_from_setup_page(&page.body);
+    let code = auth::current_totp(&secret, unix_now()).unwrap();
+
+    let r = post(
+        web,
+        "/setup",
+        Some(&pending),
+        &[
+            ("password", NEW_PASSWORD),
+            ("confirm", NEW_PASSWORD),
+            ("code", &code),
+        ],
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.body);
+    assert_eq!(r.location(), "/");
+    let full = r.session().unwrap();
+    assert_ne!(full, pending, "session token rotates after login");
+    (full, secret)
+}
+
+/// Cho phép dùng lại mã TOTP hiện tại (test không chờ được 30 giây).
+async fn forget_last_totp_step(web: &Web) {
+    sqlx::query!("UPDATE users SET totp_last_step = 0")
+        .execute(&web.pool)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn first_admin_is_created_once() {
+    let web = start().await;
+    let again = auth::ensure_first_admin(&web.pool, &PasswordHashing::default(), unix_now())
+        .await
+        .unwrap();
+    assert!(again.is_none());
+    let row = sqlx::query!("SELECT username, role, totp_secret FROM users")
+        .fetch_one(&web.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        (row.username.as_str(), row.role.as_str()),
+        ("admin", "admin")
+    );
+    assert!(row.totp_secret.is_none(), "TOTP set up on first login");
+    let audits = sqlx::query_scalar!("SELECT COUNT(*) FROM audit_log WHERE action = 'user.create'")
+        .fetch_one(&web.pool)
+        .await
+        .unwrap();
+    assert_eq!(audits, 1);
+    // DB chỉ có chuỗi argon2id, không có mật khẩu.
+    let hash = sqlx::query_scalar!("SELECT password_hash FROM users")
+        .fetch_one(&web.pool)
+        .await
+        .unwrap();
+    assert!(hash.starts_with("$argon2id$"));
+    assert!(!hash.contains(&web.temp_password));
+}
+
+#[tokio::test]
+async fn pages_require_login() {
+    let web = start().await;
+    let r = get(&web, "/", None).await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER);
+    assert_eq!(r.location(), "/login");
+
+    // htmx nhận 401 + HX-Redirect thay vì trang đăng nhập chèn vào giữa bảng.
+    let r = send(
+        &web,
+        "GET",
+        "/machines/1/row",
+        None,
+        &[("HX-Request", "true")],
+        None,
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(r.header("hx-redirect"), "/login");
+
+    // Cookie rác hoặc token không tồn tại.
+    let r = get(&web, "/", Some("not-a-token")).await;
+    assert_eq!(r.location(), "/login");
+    let r = get(&web, "/", Some(&"ab".repeat(32))).await;
+    assert_eq!(r.location(), "/login");
+
+    assert_eq!(get(&web, "/healthz", None).await.body, "ok");
+}
+
+#[tokio::test]
+async fn first_login_forces_password_change_and_totp_setup() {
+    let web = start().await;
+
+    // Mật khẩu sai.
+    let r = post(
+        &web,
+        "/login",
+        None,
+        &[("username", "admin"), ("password", "nope")],
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+    assert!(r.body.contains("Sai tài khoản hoặc mật khẩu"));
+    assert!(r.session().is_none());
+
+    // Mật khẩu tạm đúng nhưng chưa có TOTP: session chờ chỉ mở được /setup.
+    let r = post(
+        &web,
+        "/login",
+        None,
+        &[("username", "admin"), ("password", &web.temp_password)],
+    )
+    .await;
+    let pending = r.session().unwrap();
+    assert_eq!(get(&web, "/", Some(&pending)).await.location(), "/login");
+    let page = get(&web, "/setup", Some(&pending)).await;
+    let secret = secret_from_setup_page(&page.body);
+    // Tải lại trang setup giữ cùng secret.
+    assert_eq!(
+        secret_from_setup_page(&get(&web, "/setup", Some(&pending)).await.body),
+        secret
+    );
+    let code = auth::current_totp(&secret, unix_now()).unwrap();
+
+    // Mật khẩu ngắn, không khớp, trùng mật khẩu tạm, mã sai: đều bị từ chối.
+    for (pw, confirm, code, why) in [
+        ("short", "short", code.as_str(), "ít nhất"),
+        (
+            NEW_PASSWORD,
+            "something else!!",
+            code.as_str(),
+            "không khớp",
+        ),
+        (
+            web.temp_password.as_str(),
+            web.temp_password.as_str(),
+            code.as_str(),
+            "khác mật khẩu hiện tại",
+        ),
+        (
+            NEW_PASSWORD,
+            NEW_PASSWORD,
+            "000000",
+            "Mã xác thực không đúng",
+        ),
+    ] {
+        let r = post(
+            &web,
+            "/setup",
+            Some(&pending),
+            &[("password", pw), ("confirm", confirm), ("code", code)],
+        )
+        .await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST);
+        assert!(r.body.contains(why), "expected {why:?}");
+    }
+
+    let r = post(
+        &web,
+        "/setup",
+        Some(&pending),
+        &[
+            ("password", NEW_PASSWORD),
+            ("confirm", NEW_PASSWORD),
+            ("code", &code),
+        ],
+    )
+    .await;
+    assert_eq!(r.location(), "/");
+    let full = r.session().unwrap();
+
+    // Session chờ cũ không còn dùng được.
+    assert_eq!(
+        get(&web, "/setup", Some(&pending)).await.location(),
+        "/login"
+    );
+    let home = get(&web, "/", Some(&full)).await;
+    assert_eq!(home.status, StatusCode::OK);
+    assert!(home.body.contains("Chưa có máy nào"));
+
+    // Mật khẩu tạm hết tác dụng.
+    let r = post(
+        &web,
+        "/login",
+        None,
+        &[("username", "admin"), ("password", &web.temp_password)],
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+
+    let actions = sqlx::query_scalar!("SELECT action FROM audit_log ORDER BY id")
+        .fetch_all(&web.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        actions,
+        [
+            "user.create",
+            "login.fail",
+            "user.setup",
+            "login",
+            "login.fail"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn login_with_totp_and_logout() {
+    let web = start().await;
+    let (full, secret) = first_login(&web).await;
+
+    // Đăng xuất: cookie bị xóa, session mất hiệu lực.
+    let r = post(&web, "/logout", Some(&full), &[]).await;
+    assert_eq!(r.location(), "/login");
+    assert_eq!(r.session().as_deref(), Some(""));
+    assert_eq!(get(&web, "/", Some(&full)).await.location(), "/login");
+
+    // Đăng nhập lại: mật khẩu rồi mã TOTP. Tên tài khoản không phân biệt hoa thường.
+    let r = post(
+        &web,
+        "/login",
+        None,
+        &[("username", "Admin"), ("password", NEW_PASSWORD)],
+    )
+    .await;
+    assert_eq!(r.location(), "/login/totp");
+    let pending = r.session().unwrap();
+    assert_eq!(get(&web, "/", Some(&pending)).await.location(), "/login");
+
+    // Mã vừa dùng lúc setup không dùng lại được.
+    let code = auth::current_totp(&secret, unix_now()).unwrap();
+    let r = post(&web, "/login/totp", Some(&pending), &[("code", &code)]).await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+    assert!(r.body.contains("đã dùng"));
+
+    forget_last_totp_step(&web).await;
+    let r = post(&web, "/login/totp", Some(&pending), &[("code", &code)]).await;
+    assert_eq!(r.location(), "/");
+    let full = r.session().unwrap();
+    assert_eq!(get(&web, "/", Some(&full)).await.status, StatusCode::OK);
+    // Đã đăng nhập thì /login chuyển về trang chính.
+    assert_eq!(get(&web, "/login", Some(&full)).await.location(), "/");
+}
+
+#[tokio::test]
+async fn session_cookie_has_strict_flags_and_eight_hour_lifetime() {
+    let web = start().await;
+    let r = post(
+        &web,
+        "/login",
+        None,
+        &[("username", "admin"), ("password", &web.temp_password)],
+    )
+    .await;
+    let cookie = r.header("set-cookie").to_owned();
+    for flag in [
+        "Path=/",
+        "Secure",
+        "HttpOnly",
+        "SameSite=Strict",
+        "Max-Age=600",
+    ] {
+        assert!(cookie.contains(flag), "{cookie}");
+    }
+    assert!(!cookie.contains("Domain"), "__Host- cookies have no Domain");
+
+    let (_, _) = {
+        let pending = r.session().unwrap();
+        let secret = secret_from_setup_page(&get(&web, "/setup", Some(&pending)).await.body);
+        let code = auth::current_totp(&secret, unix_now()).unwrap();
+        let r = post(
+            &web,
+            "/setup",
+            Some(&pending),
+            &[
+                ("password", NEW_PASSWORD),
+                ("confirm", NEW_PASSWORD),
+                ("code", &code),
+            ],
+        )
+        .await;
+        let cookie = r.header("set-cookie");
+        assert!(cookie.contains("Max-Age=28800"), "{cookie}");
+        (pending, secret)
+    };
+
+    // Hạn lưu trong DB: 8 giờ.
+    let ttl =
+        sqlx::query_scalar!("SELECT expires_at - created_at FROM sessions WHERE stage = 'full'")
+            .fetch_one(&web.pool)
+            .await
+            .unwrap();
+    assert_eq!(ttl, 8 * 3600);
+    // DB chỉ có hash của token.
+    let stored = sqlx::query_scalar!("SELECT token_hash FROM sessions")
+        .fetch_all(&web.pool)
+        .await
+        .unwrap();
+    let token = r.session().unwrap();
+    assert!(!stored.contains(&Some(token)));
+}
+
+#[tokio::test]
+async fn expired_session_is_rejected() {
+    let web = start().await;
+    let (full, _) = first_login(&web).await;
+    sqlx::query!("UPDATE sessions SET expires_at = 0")
+        .execute(&web.pool)
+        .await
+        .unwrap();
+    assert_eq!(get(&web, "/", Some(&full)).await.location(), "/login");
+}
+
+#[tokio::test]
+async fn too_many_wrong_totp_codes_end_the_pending_session() {
+    let web = start().await;
+    let (full, _) = first_login(&web).await;
+    post(&web, "/logout", Some(&full), &[]).await;
+    let r = post(
+        &web,
+        "/login",
+        None,
+        &[("username", "admin"), ("password", NEW_PASSWORD)],
+    )
+    .await;
+    let pending = r.session().unwrap();
+    for i in 1..=auth::MAX_TOTP_ATTEMPTS {
+        let r = post(&web, "/login/totp", Some(&pending), &[("code", "000000")]).await;
+        assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+        if i == auth::MAX_TOTP_ATTEMPTS {
+            assert!(r.body.contains("Đăng nhập lại"));
+        }
+    }
+    assert_eq!(
+        get(&web, "/login/totp", Some(&pending)).await.location(),
+        "/login"
+    );
+}
+
+#[tokio::test]
+async fn repeated_failures_block_the_ip() {
+    let web = start_with(LoginLimiter::new(3, 900)).await;
+    for _ in 0..3 {
+        let r = post(
+            &web,
+            "/login",
+            None,
+            &[("username", "admin"), ("password", "x")],
+        )
+        .await;
+        assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+    }
+    // Kể cả mật khẩu đúng cũng bị chặn tới hết cửa sổ.
+    let r = post(
+        &web,
+        "/login",
+        None,
+        &[("username", "admin"), ("password", &web.temp_password)],
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(r.session().is_none());
+}
+
+#[tokio::test]
+async fn cross_origin_posts_are_refused() {
+    let web = start().await;
+    let body = form(&[("username", "admin"), ("password", &web.temp_password)]);
+    let r = send(
+        &web,
+        "POST",
+        "/login",
+        None,
+        &[("origin", "https://evil.example")],
+        Some(body.clone()),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    let same = format!("http://{}", web.addr);
+    let r = send(
+        &web,
+        "POST",
+        "/login",
+        None,
+        &[("origin", &same)],
+        Some(body),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER);
+}
+
+#[tokio::test]
+async fn security_headers_and_static_files() {
+    let web = start().await;
+    let r = get(&web, "/login", None).await;
+    assert!(
+        r.header("content-security-policy")
+            .contains("script-src 'self'")
+    );
+    assert!(
+        r.header("content-security-policy")
+            .contains("frame-ancestors 'none'")
+    );
+    assert_eq!(r.header("x-content-type-options"), "nosniff");
+    assert_eq!(r.header("cache-control"), "no-store");
+
+    let js = get(&web, "/static/htmx.min.js", None).await;
+    assert_eq!(js.status, StatusCode::OK);
+    assert!(js.header("content-type").starts_with("text/javascript"));
+    assert!(js.body.contains("htmx"));
+    assert_eq!(
+        get(&web, "/static/app.css", None).await.status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        get(&web, "/static/nope.js", None).await.status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        get(&web, "/static/../Cargo.toml", None).await.status,
+        StatusCode::NOT_FOUND
+    );
+}
+
+async fn add_machine(web: &Web, hostname: &str) -> i64 {
+    let fp = fm_proto::hex::encode(&fm_server::pki::random_bytes::<32>().unwrap());
+    sqlx::query_scalar!(
+        r#"INSERT INTO machines (hostname, cert_fingerprint, enrolled_at)
+           VALUES (?, ?, ?) RETURNING id AS "id!""#,
+        hostname,
+        fp,
+        1_765_000_000_i64
+    )
+    .fetch_one(&web.pool)
+    .await
+    .unwrap()
+}
+
+fn sample_inventory() -> Inventory {
+    Inventory {
+        hash: InventoryHash::from_bytes([3; 32]),
+        hardware: Hardware {
+            vendor: Some("Dell Inc.".into()),
+            model: Some("OptiPlex 7090".into()),
+            serial: Some("ABC1234".into()),
+            bios_version: Some("1.20.0".into()),
+            bios_date: Some("05/01/2024".into()),
+            cpu_model: "Intel(R) Core(TM) i5-10500".into(),
+            cpu_cores: 12,
+            mem_total: 16 * 1024 * 1024 * 1024,
+        },
+        os: OsInfo {
+            id: "ubuntu".into(),
+            version_id: "24.04".into(),
+            pretty_name: "Ubuntu 24.04.1 LTS".into(),
+            kernel: "6.8.0-49-generic".into(),
+        },
+        network: vec![NetIface {
+            name: "enp1s0".into(),
+            mac: Some("aa:bb:cc:00:11:22".into()),
+            ips: vec!["192.168.1.20".parse().unwrap()],
+        }],
+        packages: vec![
+            Package {
+                name: "bash".into(),
+                version: "5.2".into(),
+                source: PackageSource::Deb,
+            },
+            Package {
+                name: "libreoffice-calc".into(),
+                version: "24.2".into(),
+                source: PackageSource::Deb,
+            },
+            Package {
+                name: "lib_under%score".into(),
+                version: "1".into(),
+                source: PackageSource::Deb,
+            },
+            Package {
+                name: "firefox".into(),
+                version: "133.0".into(),
+                source: PackageSource::Snap,
+            },
+        ],
+        updates: vec![
+            PendingUpdate {
+                name: "bash".into(),
+                version: "5.3".into(),
+                security: true,
+            },
+            PendingUpdate {
+                name: "vim".into(),
+                version: "9.2".into(),
+                security: false,
+            },
+        ],
+        reboot_required: true,
+    }
+}
+
+fn hello(hostname: &str) -> Hello {
+    Hello {
+        agent_version: "0.1.0".into(),
+        hostname: Hostname::new(hostname.into()).unwrap(),
+        inventory_hash: None,
+    }
+}
+
+#[tokio::test]
+async fn machine_list_and_detail_show_state_and_inventory() {
+    let web = start().await;
+    let (full, _) = first_login(&web).await;
+
+    let ws1 = add_machine(&web, "ws-ketoan-01").await;
+    let ws2 = add_machine(&web, "<b>bad</b>").await;
+    let revoked = add_machine(&web, "ws-revoked").await;
+    sqlx::query!(
+        "UPDATE machines SET cert_fingerprint = NULL WHERE id = ?",
+        revoked
+    )
+    .execute(&web.pool)
+    .await
+    .unwrap();
+    web.store.online(ws1, &hello("ws-ketoan-01")).await.unwrap();
+    web.store
+        .heartbeat(
+            ws1,
+            &Heartbeat {
+                cpu_pct: CpuPct::new(37.0).unwrap(),
+                mem_used: 4 * 1024 * 1024 * 1024,
+                mem_total: 16 * 1024 * 1024 * 1024,
+                disks: vec![DiskUsage {
+                    mount: "/".into(),
+                    total: 200,
+                    used: 50,
+                }],
+                uptime_s: 2 * 86_400 + 3600,
+                ips: vec!["10.8.0.12".parse().unwrap()],
+                logged_users: vec!["hung".into()],
+            },
+        )
+        .await
+        .unwrap();
+    web.store.inventory(ws1, &sample_inventory()).await.unwrap();
+
+    let list = get(&web, "/", Some(&full)).await;
+    assert_eq!(list.status, StatusCode::OK);
+    let b = &list.body;
+    assert!(b.contains("1/2 online"), "revoked machine is hidden");
+    assert!(b.contains("ws-ketoan-01"));
+    assert!(b.contains("Ubuntu 24.04.1 LTS"));
+    assert!(b.contains("1 bảo mật"));
+    assert!(b.contains("Cần khởi động lại"));
+    assert!(!b.contains("ws-revoked"));
+    // Dữ liệu từ máy được escape.
+    assert!(b.contains("&#60;b&#62;bad&#60;/b&#62;") || b.contains("&lt;b&gt;bad&lt;/b&gt;"));
+    assert!(!b.contains("<b>bad</b>"));
+    assert!(b.contains(&format!(r#"data-machine="{ws2}""#)));
+
+    let d = get(&web, &format!("/machines/{ws1}"), Some(&full)).await;
+    assert_eq!(d.status, StatusCode::OK);
+    for text in [
+        "OptiPlex 7090",
+        "ABC1234",
+        "12 luồng",
+        "16.0 GiB",
+        "6.8.0-49-generic",
+        "aa:bb:cc:00:11:22",
+        "37%",
+        "4.0 GiB / 16.0 GiB",
+        "2 ngày 1 giờ",
+        "hung",
+        "(25%)",
+        "4 gói",
+        "libreoffice-calc",
+        "firefox",
+    ] {
+        assert!(d.body.contains(text), "detail page lacks {text:?}");
+    }
+
+    // Tìm phần mềm (htmx partial). `%` và `_` là ký tự thường, không phải wildcard.
+    let p = get(
+        &web,
+        &format!("/machines/{ws1}/packages?q=libre"),
+        Some(&full),
+    )
+    .await;
+    assert!(p.body.contains("libreoffice-calc"));
+    assert!(!p.body.contains("bash"));
+    assert!(p.body.contains("1 / 4 gói"));
+    let p = get(&web, &format!("/machines/{ws1}/packages?q=_"), Some(&full)).await;
+    assert!(p.body.contains("lib_under%score"));
+    assert!(!p.body.contains("firefox"));
+    let p = get(
+        &web,
+        &format!("/machines/{ws1}/packages?q=%25"),
+        Some(&full),
+    )
+    .await;
+    assert!(p.body.contains("1 / 4 gói"), "{}", p.body);
+
+    // Máy chưa có heartbeat/inventory vẫn mở được trang.
+    let d2 = get(&web, &format!("/machines/{ws2}"), Some(&full)).await;
+    assert!(d2.body.contains("Chưa có inventory"));
+    assert!(d2.body.contains("Chưa có heartbeat"));
+    // Máy đã thu hồi hoặc không tồn tại.
+    assert_eq!(
+        get(&web, &format!("/machines/{revoked}"), Some(&full))
+            .await
+            .status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        get(&web, "/machines/9999", Some(&full)).await.status,
+        StatusCode::NOT_FOUND
+    );
+
+    // Partial dùng khi có sự kiện SSE.
+    let row = get(&web, &format!("/machines/{ws1}/row"), Some(&full)).await;
+    assert!(row.body.trim_start().starts_with("<tr"));
+    assert!(row.body.contains("Online"));
+    web.store.offline(ws1).await.unwrap();
+    let status = get(&web, &format!("/machines/{ws1}/status"), Some(&full)).await;
+    assert!(status.body.contains("Offline"));
+    assert!(status.body.contains("liên lạc lần cuối"));
+}
+
+#[tokio::test]
+async fn sse_reports_machines_going_online_and_offline() {
+    let web = start().await;
+    let (full, _) = first_login(&web).await;
+    let id = add_machine(&web, "ws1").await;
+
+    let resp = send_raw(web.addr, "GET", "/events", Some(&full), &[], None).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert!(
+        resp.headers()["content-type"]
+            .to_str()
+            .unwrap()
+            .starts_with("text/event-stream")
+    );
+    let mut body = resp.into_body();
+
+    // Chờ handler đăng ký nghe rồi mới phát sự kiện.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    web.store.online(id, &hello("ws1")).await.unwrap();
+    web.store.offline(id).await.unwrap();
+
+    let mut text = String::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while text.matches("event: machine").count() < 2 {
+        let frame = tokio::time::timeout_at(deadline, body.frame())
+            .await
+            .expect("SSE events within 5 s")
+            .unwrap()
+            .unwrap();
+        if let Ok(data) = frame.into_data() {
+            text.push_str(&String::from_utf8_lossy(&data));
+        }
+    }
+    assert!(text.contains(&format!("data: {id}")), "{text}");
+
+    // Không đăng nhập thì không nghe được.
+    let r = get(&web, "/events", None).await;
+    assert_eq!(r.location(), "/login");
+}
+
+#[tokio::test]
+async fn https_with_the_web_ca_works_for_browsers() {
+    let dir = TempDir::new("web-tls");
+    let now = time::OffsetDateTime::now_utc();
+    let web_ca = Ca::load_or_create_web(&dir.0, now).unwrap();
+    // Đọc lại từ file cho cùng kết quả.
+    let again = Ca::load_or_create_web(&dir.0, now).unwrap();
+    assert_eq!(web_ca.fingerprint(), again.fingerprint());
+    // Hai CA khác nhau, không dùng chung file.
+    let agent_ca = Ca::load_or_create(&dir.0, now).unwrap();
+    assert_ne!(agent_ca.fingerprint(), web_ca.fingerprint());
+    assert!(web_ca.cert_pem().contains("BEGIN CERTIFICATE"));
+
+    let tls = web::tls_config(&web_ca, &["127.0.0.1".to_owned()], None).unwrap();
+    let pool = db::open_in_memory().await.unwrap();
+    let state = WebState::new(pool.clone(), SqliteStore::new(pool));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(web::serve(listener, Some(tls), web::router(state)));
+
+    // Client tin web-ca.crt, TLS 1.2 hoặc 1.3 như trình duyệt.
+    let mut roots = RootCertStore::empty();
+    roots.add(web_ca.cert_der().clone()).unwrap();
+    let client = rustls::ClientConfig::builder_with_provider(fm_server::crypto_provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let tcp = TcpStream::connect(addr).await.unwrap();
+    let stream = tokio_rustls::TlsConnector::from(Arc::new(client))
+        .connect(ServerName::try_from("127.0.0.1").unwrap(), tcp)
+        .await
+        .expect("TLS handshake");
+    // Trình duyệt không nhận ed25519: cả chứng chỉ lá lẫn CA phải là ECDSA P-256.
+    const ED25519_OID: &[u8] = &[0x06, 0x03, 0x2b, 0x65, 0x70];
+    const ECDSA_SHA256_OID: &[u8] = &[0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02];
+    const P256_OID: &[u8] = &[0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07];
+    let chain = stream.get_ref().1.peer_certificates().unwrap();
+    assert_eq!(chain.len(), 2, "leaf + web CA");
+    let has = |der: &[u8], oid: &[u8]| der.windows(oid.len()).any(|w| w == oid);
+    for cert in chain {
+        assert!(has(cert, ECDSA_SHA256_OID) && has(cert, P256_OID));
+        assert!(!has(cert, ED25519_OID));
+    }
+    let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+        .await
+        .unwrap();
+    tokio::spawn(conn);
+    let resp = sender
+        .send_request(
+            Request::get("/healthz")
+                .header("host", "127.0.0.1")
+                .body(Full::new(Bytes::new()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+}

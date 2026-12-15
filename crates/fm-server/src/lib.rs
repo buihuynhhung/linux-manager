@@ -1,6 +1,7 @@
-//! fm-server: gateway cho agent (8443), web UI (443, bước 1.5) và SQLite.
+//! fm-server: gateway cho agent (8443), trang quản lý (443) và SQLite.
 
 pub mod audit;
+pub mod auth;
 pub mod config;
 pub mod db;
 pub mod enroll;
@@ -8,6 +9,7 @@ pub mod gateway;
 pub mod pki;
 pub mod presence;
 pub mod state;
+pub mod web;
 
 /// Crypto provider cho rustls: dùng ring (đã chọn để không phải build aws-lc-rs).
 /// Từ rustls 0.23.48 provider này bị đánh dấu deprecated vì không có trao đổi

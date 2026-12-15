@@ -1,0 +1,76 @@
+{% extends "base.html" %}
+{% block title %}{{ hostname }} · Fleet manager{% endblock %}
+{% block content %}
+<div data-live="detail">
+<p><a href="/">← Danh sách máy</a></p>
+<h1>{{ hostname }} {% include "machine_status.html" %}</h1>
+<p class="muted small">Agent {% if agent_version.is_empty() %}—{% else %}{{ agent_version }}{% endif %}{% if let Some(t) = enrolled_at %} · đăng ký <time datetime="{{ t.iso }}">{{ t.text }}</time>{% endif %}</p>
+
+<div class="grid">
+<section class="card">
+  <h2>Phần cứng</h2>
+  {% if let Some(inv) = inv %}{% if let Some(hw) = inv.hw %}
+  <dl>
+    <dt>Hãng</dt><dd>{% if let Some(v) = hw.vendor %}{{ v }}{% else %}—{% endif %}</dd>
+    <dt>Model</dt><dd>{% if let Some(v) = hw.model %}{{ v }}{% else %}—{% endif %}</dd>
+    <dt>Serial</dt><dd>{% if let Some(v) = hw.serial %}{{ v }}{% else %}—{% endif %}</dd>
+    <dt>BIOS</dt><dd>{% if let Some(v) = hw.bios_version %}{{ v }}{% else %}—{% endif %}{% if let Some(d) = hw.bios_date %} ({{ d }}){% endif %}</dd>
+    <dt>CPU</dt><dd>{{ hw.cpu_model }} · {{ hw.cpu_cores }} luồng</dd>
+    <dt>RAM</dt><dd>{{ inv.mem_total }}</dd>
+  </dl>
+  {% else %}<p class="muted">Không đọc được.</p>{% endif %}
+  {% else %}<p class="muted">Chưa có inventory.</p>{% endif %}
+</section>
+
+<section class="card">
+  <h2>Hệ điều hành</h2>
+  {% if let Some(inv) = inv %}
+  <dl>
+    {% if let Some(os) = inv.os %}
+    <dt>Bản</dt><dd>{{ os.pretty_name }}</dd>
+    <dt>Kernel</dt><dd>{{ os.kernel }}</dd>
+    {% endif %}
+    <dt>Bản cập nhật</dt><dd>{{ inv.updates }}{% if inv.security > 0 %} <span class="badge warn">{{ inv.security }} bảo mật</span>{% endif %}</dd>
+    <dt>Khởi động lại</dt><dd>{% if inv.reboot %}<span class="badge warn">Cần khởi động lại</span>{% else %}Không cần{% endif %}</dd>
+    {% if let Some(t) = inv.collected_at %}<dt>Inventory</dt><dd><time datetime="{{ t.iso }}">{{ t.text }}</time></dd>{% endif %}
+  </dl>
+  {% else %}<p class="muted">Chưa có inventory.</p>{% endif %}
+</section>
+
+<section class="card">
+  <h2>Hiện tại</h2>
+  {% if let Some(live) = live %}
+  <dl>
+    <dt>CPU</dt><dd>{{ live.cpu_pct }}</dd>
+    <dt>RAM</dt><dd>{{ live.mem }}</dd>
+    <dt>Uptime</dt><dd>{{ live.uptime }}</dd>
+    <dt>Đăng nhập</dt><dd>{% if live.users.is_empty() %}<span class="muted">không ai</span>{% else %}{% for u in live.users %}{{ u }}{% if !loop.last %}, {% endif %}{% endfor %}{% endif %}</dd>
+    <dt>IP</dt><dd>{% for ip in live.ips %}{{ ip }}{% if !loop.last %}, {% endif %}{% endfor %}</dd>
+    {% for d in live.disks %}<dt>Đĩa {{ d.mount }}</dt><dd>{{ d.used }} / {{ d.total }} ({{ d.pct }}%)</dd>{% endfor %}
+  </dl>
+  {% if let Some(t) = live.updated_at %}<p class="muted small">Heartbeat <time datetime="{{ t.iso }}">{{ t.text }}</time></p>{% endif %}
+  {% else %}<p class="muted">Chưa có heartbeat.</p>{% endif %}
+</section>
+</div>
+
+<section class="card">
+  <h2>Mạng</h2>
+  {% if let Some(inv) = inv %}
+  <table class="list compact">
+    <thead><tr><th>Card</th><th>MAC</th><th>IP</th></tr></thead>
+    <tbody>
+    {% for n in inv.network %}<tr><td>{{ n.name }}</td><td>{% if let Some(m) = n.mac %}{{ m }}{% else %}—{% endif %}</td><td>{% for ip in n.ips %}{{ ip }}{% if !loop.last %}, {% endif %}{% endfor %}</td></tr>{% endfor %}
+    </tbody>
+  </table>
+  {% else %}<p class="muted">Chưa có inventory.</p>{% endif %}
+</section>
+
+<section class="card">
+  <h2>Phần mềm</h2>
+  <input type="search" name="q" placeholder="Tìm theo tên gói…" aria-label="Tìm phần mềm"
+         hx-get="/machines/{{ status.id }}/packages" hx-trigger="input changed delay:300ms, search"
+         hx-target="#packages" hx-swap="outerHTML">
+  {{ packages|safe }}
+</section>
+</div>
+{% endblock %}

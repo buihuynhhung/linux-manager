@@ -1,0 +1,9 @@
+<div id="packages">
+<p class="muted small">{% if query.is_empty() %}{{ total }} gói{% else %}{{ packages.len() }} / {{ total }} gói khớp “{{ query }}”{% endif %}{% if truncated %} (chỉ hiện {{ packages.len() }} đầu tiên, gõ để thu hẹp){% endif %}</p>
+<table class="list compact">
+  <thead><tr><th>Tên</th><th>Phiên bản</th><th>Nguồn</th></tr></thead>
+  <tbody>
+  {% for p in packages %}<tr><td>{{ p.name }}</td><td>{{ p.version }}</td><td>{{ p.source }}</td></tr>{% endfor %}
+  </tbody>
+</table>
+</div>

@@ -32,11 +32,11 @@ xtask/                # việc phụ cho dev: `cargo xtask dev-db`
 ## Stack đã chốt
 
 - Agent: `tokio`, `tokio-tungstenite`, `rustls`, `serde`/`serde_json`, `sysinfo`, `tracing`.
-- Server: `axum`, `rustls`, `sqlx` (SQLite, chế độ WAL), `askama`, `rust-embed`, `argon2`, `totp-rs`, `tracing`.
+- Server: `axum`, `rustls`, `sqlx` (SQLite, chế độ WAL), `askama`, `rust-embed`, `argon2`, `totp-rs`, `tracing`. Bước 1.5 thêm `qrcodegen` (vẽ mã QR TOTP bằng SVG), bật feature `form`/`query` của axum và `http2` của hyper/hyper-util.
 - Proto (`fm-proto`): `serde`, `thiserror`, `uuid` (feature `serde`, cho `cmd_id`).
 - Chung cho agent và server (thêm ở bước 1.2): `tokio-rustls`, `rcgen` (CA, CSR, ký chứng chỉ), `ring` (SHA-256, số ngẫu nhiên; rustls dùng provider ring, không dùng aws-lc-rs), `hyper`/`hyper-util`/`http-body-util`, `tracing-subscriber` (fmt), `time`. Agent thêm `toml`, và `futures-util` (bước 1.3, SinkExt/StreamExt cho WebSocket). CLI tự parse, không dùng `clap`.
 - `tokio-tungstenite` giữ cùng phiên bản với bản mà `axum` (feature `ws`) dùng, để chỉ build một bản `tungstenite`.
-- Front-end: HTML render phía server + htmx. Không dùng Node, React hay bundler.
+- Front-end: HTML render phía server + htmx. Không dùng Node, React hay bundler. htmx 2.0.11 nằm sẵn ở `crates/fm-server/static/htmx.min.js` (SHA-256 ghi trong DESIGN.md); JS riêng chỉ ở `static/app.js`, không có script inline (CSP chặn).
 - Không thêm dependency ngoài danh sách trên khi chưa hỏi. Khi đề xuất thêm, nêu lý do và kích thước ảnh hưởng.
 
 ## Quy tắc bắt buộc

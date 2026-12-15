@@ -88,7 +88,7 @@ Server là một binary Rust duy nhất, chứa cả API, web UI và SQLite. Ser
 | Cổng | Dành cho | Xác thực |
 | --- | --- | --- |
 | 8443 | Agent kết nối WebSocket vào; máy mới gọi `POST /enroll` | mTLS: mỗi máy có chứng chỉ client riêng. Riêng `/enroll` nhận kết nối chưa có chứng chỉ client và xác thực bằng token |
-| 443 | Admin mở trang quản lý | Đăng nhập (tài khoản + mật khẩu + TOTP) |
+| 443 | Admin mở trang quản lý | Đăng nhập (tài khoản + mật khẩu + TOTP). Chứng chỉ TLS ký bởi CA web riêng (ECDSA P-256), hoặc chứng chỉ của công ty |
 
 Các thành phần bên trong:
 
@@ -102,7 +102,8 @@ Các thành phần bên trong:
   - Khi server khởi động, mọi máy được đặt về offline vì chưa có kết nối nào.
 - **Hàng đợi lệnh**: lệnh admin tạo ra được ghi vào SQLite trước rồi mới gửi xuống máy. Máy đang offline thì lệnh chờ, và được gửi khi máy kết nối lại, trừ khi đã quá hạn.
 - **API cho web**: REST JSON để lấy danh sách máy, chi tiết máy, tạo lệnh và xem lịch sử. Dùng Server-Sent Events để đẩy thay đổi lên trình duyệt ngay, không phải tải lại trang.
-- **Web UI**: HTML render phía server, thêm htmx cho phần tương tác. Toàn bộ được nhúng vào binary bằng `rust-embed`, không cần Node khi build hay chạy.
+- **Web UI**: HTML render phía server, thêm htmx cho phần tương tác. Toàn bộ được nhúng vào binary bằng `rust-embed`, không cần Node khi build hay chạy. htmx là bản 2.0.11 (`static/htmx.min.js`, SHA-256 `d6fdc75f204e6bdefa99b69bf1e6d4ac69b8a364f77929f45c13476b4000f717`), tải từ unpkg; cập nhật online/offline dùng `EventSource` trong `static/app.js` (vài chục dòng), không dùng extension SSE của htmx.
+- **SSE** (`GET /events`): mỗi khi một máy đổi online/offline hoặc có inventory mới, server gửi sự kiện `machine` mang `machine_id`; trang tải lại đúng dòng (hoặc ô trạng thái) đó bằng htmx. Heartbeat không phát sự kiện. Trình duyệt tụt lại quá xa thì nhận `reload`. Luồng tự đóng khi session hết hạn. Cổng 443 hỗ trợ HTTP/2 để nhiều tab mở SSE không hết giới hạn kết nối của HTTP/1.1.
 
 Các màn hình chính:
 
@@ -138,7 +139,7 @@ Các quy tắc:
 
 ## Lược đồ dữ liệu SQLite
 
-Toàn bộ dữ liệu nằm trong một file `fm.db` có 8 bảng, chạy ở chế độ WAL để đọc và ghi cùng lúc mà không khóa nhau. Heartbeat chỉ cập nhật trạng thái mới nhất, không lưu lịch sử, nên với 50 máy file cũng chỉ vài chục MB.
+Toàn bộ dữ liệu nằm trong một file `fm.db` có 9 bảng, chạy ở chế độ WAL để đọc và ghi cùng lúc mà không khóa nhau. Heartbeat chỉ cập nhật trạng thái mới nhất, không lưu lịch sử, nên với 50 máy file cũng chỉ vài chục MB.
 
 | Bảng | Cột chính | Ghi chú |
 | --- | --- | --- |
@@ -147,7 +148,8 @@ Toàn bộ dữ liệu nằm trong một file `fm.db` có 8 bảng, chạy ở c
 | `inventory` | `machine_id`, `hash`, `hw_json`, `os_json`, `net_json`, `updates_count`, `security_updates`, `reboot_required`, `collected_at` | Ghi đè khi hash thay đổi; `net_json` là mảng card mạng (tên, MAC, IP); `collected_at` là lúc server nhận |
 | `packages` | `machine_id`, `name`, `version`, `source` (deb/snap) | Thay cả bộ khi inventory đổi; có index theo `name` để tìm máy nào cài gì |
 | `commands` | `id`, `machine_id`, `action`, `params_json`, `status`, `created_by`, `created_at`, `expires_at`, `finished_at`, `exit_code`, `log` | `status`: pending → sent → running → done / failed / expired |
-| `users` | `id`, `username`, `password_hash`, `totp_secret`, `role` | `role`: admin hoặc viewer |
+| `users` | `id`, `username`, `password_hash`, `totp_secret`, `totp_last_step`, `role`, `created_at` | `role`: admin hoặc viewer. `username` không phân biệt hoa thường. `totp_secret` NULL nghĩa là chưa thiết lập: lần đăng nhập tới buộc đổi mật khẩu và quét mã. `totp_last_step` là bước 30 giây của mã đã dùng gần nhất, để mỗi mã chỉ dùng một lần |
+| `sessions` | `token_hash`, `user_id`, `stage`, `setup_secret`, `failed_attempts`, `created_at`, `expires_at` | Chỉ lưu SHA-256 của token trong cookie. `stage`: `totp` (đã qua mật khẩu, chờ mã), `setup` (chờ thiết lập lần đầu), `full` (đã đăng nhập). Session chờ hết hạn sau 10 phút, session đầy đủ sau 8 giờ |
 | `audit_log` | `id`, `ts`, `user_id`, `action`, `target`, `detail` | Chỉ thêm, không sửa, không xóa (trigger chặn `UPDATE`/`DELETE`); `user_id` NULL khi thao tác đến từ CLI trên server hoặc từ hệ thống |
 | `enroll_tokens` | `token_hash`, `expires_at`, `used_by` | Mỗi token dùng được một lần; `token_hash` là SHA-256 của phần bí mật |
 
@@ -203,7 +205,7 @@ Chi tiết:
 - **Định dạng token**: `<bí mật>.<fingerprint CA>`: 32 ký tự hex (16 byte ngẫu nhiên), dấu chấm, rồi 64 ký tự hex SHA-256 của chứng chỉ CA. Lúc enroll agent chưa có file CA, nên nó chỉ chấp nhận server có chuỗi chứng chỉ chứa đúng CA mang fingerprint này; không khớp thì dừng ở bước bắt tay TLS, trước khi gửi token. Chỉ phần bí mật được gửi lên server.
 - **Kiểm tra token**: xét token, tạo dòng `machines`, ký chứng chỉ và đánh dấu `used_by` trong cùng một transaction. Lỗi ở bất kỳ bước nào thì token vẫn còn nguyên. Agent chỉ nhận mã lỗi chung (403), lý do cụ thể ghi ở log server.
 - **Chứng chỉ client**: server chỉ lấy khóa công khai từ CSR (bắt buộc ed25519); tên (`fm-machine-<id>`), hạn, cờ không phải CA và mục đích `clientAuth` do server tự đặt.
-- **Khóa và chứng chỉ**: mọi khóa đều là ed25519. CA hạn 20 năm, chỉ ký chứng chỉ lá. Chứng chỉ server được cấp lại mỗi lần server khởi động (hạn 1 năm), với tên lấy từ `FM_SERVER_NAMES`.
+- **Khóa và chứng chỉ**: mọi khóa của kênh agent đều là ed25519. Riêng trang quản lý ở cổng 443 dùng CA thứ hai, `/data/ca/web-ca.crt` (ECDSA P-256, hạn 20 năm), vì Chrome và Firefox không nhận chứng chỉ ed25519; admin import `web-ca.crt` vào trình duyệt một lần. Muốn dùng chứng chỉ của công ty thì đặt `FM_WEB_CERT` và `FM_WEB_KEY`. CA hạn 20 năm, chỉ ký chứng chỉ lá. Chứng chỉ server được cấp lại mỗi lần server khởi động (hạn 1 năm), với tên lấy từ `FM_SERVER_NAMES`.
 - **Trên máy trạm**: `/etc/fm-agent/` chứa `agent.key` (quyền 0600), `agent.crt`, `ca.crt` và `config.toml`. `config.toml` được ghi cuối cùng; có file này nghĩa là đã enroll, và `fm-agent enroll` từ chối chạy lại.
 - **Crypto provider**: rustls dùng `ring` để không phải build `aws-lc-rs`. Từ rustls 0.23.48 provider này bị đánh dấu deprecated vì không hỗ trợ trao đổi khóa hậu lượng tử; chấp nhận được vì cổng chỉ mở trong LAN/VPN.
 
@@ -214,7 +216,15 @@ Chi tiết:
 
 **Trang quản lý:**
 
-- Đăng nhập bằng mật khẩu (băm bằng argon2id) cộng TOTP. Session cookie có cờ `HttpOnly`, `Secure`, `SameSite=Strict`, hết hạn sau 8 giờ.
+- Đăng nhập bằng mật khẩu (băm bằng argon2id) cộng TOTP. Session cookie có cờ `HttpOnly`, `Secure`, `SameSite=Strict`, hết hạn sau 8 giờ. Chi tiết:
+  - Luồng: mật khẩu → mã TOTP → session đầy đủ (token mới, cookie `__Host-fm_session`). Tài khoản chưa có TOTP (kể cả admin đầu tiên với mật khẩu tạm) phải đặt mật khẩu mới (ít nhất 12 ký tự, khác mật khẩu cũ) và quét mã QR trước khi vào được trang; mật khẩu tạm trong log hết tác dụng ngay sau đó.
+  - argon2id với tham số OWASP (19 MiB, 2 vòng, 1 luồng). Tài khoản không tồn tại vẫn tốn thời gian băm như thật.
+  - TOTP: SHA-1, 6 số, 30 giây, chấp nhận lệch ±1 bước. Mỗi mã chỉ dùng một lần. Mã QR vẽ bằng SVG (crate `qrcodegen`), kèm khóa base32 để nhập tay.
+  - Chống dò: một IP sai mật khẩu hoặc mã quá 10 lần trong 15 phút thì bị chặn tới hết 15 phút; một session chờ nhập sai mã 5 lần thì bị hủy, phải nhập lại mật khẩu.
+  - Đổi mật khẩu thì mọi session khác của tài khoản bị hủy. Đăng xuất xóa session trong DB.
+  - Chống CSRF: ngoài `SameSite=Strict`, yêu cầu POST có header `Origin` khác `Host` bị từ chối (403).
+  - Header: `Content-Security-Policy` chỉ cho script, style từ chính server (không script inline), `frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, trang HTML `Cache-Control: no-store`.
+  - Audit: `login`, `login.fail` (kèm bước và IP), `logout`, `user.setup`, `user.create`.
 - Hai vai trò: `viewer` chỉ được xem, `admin` được ra lệnh.
 - Lệnh `reboot`, `shutdown`, và mọi thao tác hàng loạt đều phải xác nhận lần hai.
 - Mọi thao tác ghi vào `audit_log`, gồm ai, lúc nào, trên máy nào và tham số gì.
@@ -232,9 +242,9 @@ Server cần 1 vCPU, 512 MB RAM và 5 GB đĩa, chạy trên máy chủ nội b�
 
 - Một service trong Docker Compose, image chứa binary `fm-server` và chạy bằng user không phải root.
 - Dữ liệu, gồm `fm.db` và CA nội bộ, nằm trong volume mount vào `/data`.
-- Cấu hình qua biến môi trường: `FM_DATA_DIR` (mặc định `/data`), `FM_AGENT_LISTEN` (mặc định `0.0.0.0:8443`), `FM_SERVER_NAMES` (tên DNS/IP ghi vào chứng chỉ server, cách nhau bằng dấu phẩy, ví dụ `fm.cba-ops,10.8.0.1`), `RUST_LOG` (mức log).
+- Cấu hình qua biến môi trường: `FM_DATA_DIR` (mặc định `/data`), `FM_AGENT_LISTEN` (mặc định `0.0.0.0:8443`), `FM_WEB_LISTEN` (mặc định `0.0.0.0:443`), `FM_WEB_CERT` và `FM_WEB_KEY` (tùy chọn, file PEM chứng chỉ và khóa của công ty cho cổng 443; không đặt thì dùng CA web nội bộ), `FM_SERVER_NAMES` (tên DNS/IP ghi vào chứng chỉ server, cách nhau bằng dấu phẩy, ví dụ `fm.cba-ops,10.8.0.1`), `RUST_LOG` (mức log).
 
-Lần chạy đầu, server tự tạo CA nội bộ, chứng chỉ cho chính nó, và tài khoản admin đầu tiên (in mật khẩu tạm ra log).
+Lần chạy đầu, server tự tạo hai CA nội bộ (kênh agent và trang quản lý), chứng chỉ cho chính nó, và tài khoản `admin` đầu tiên. Mật khẩu tạm được in ra log đúng một lần; đây là ngoại lệ có chủ đích của quy tắc không log bí mật, vì lần đăng nhập đầu bắt đổi mật khẩu và bật TOTP.
 
 **Agent**:
 

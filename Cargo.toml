@@ -25,16 +25,21 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring",
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem", "x509-parser"] }
 ring = "0.17"
 time = "0.3"
-hyper = { version = "1", features = ["http1", "client", "server"] }
-hyper-util = { version = "0.1", features = ["tokio", "server", "server-auto", "service"] }
+hyper = { version = "1", features = ["http1", "client", "server", "http2"] }
+hyper-util = { version = "0.1", features = ["tokio", "server", "server-auto", "service", "http2"] }
 http-body-util = "0.1"
-axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "macros", "ws"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "macros", "ws", "form", "query"] }
 # 0.29 để trùng phiên bản axum đang dùng (chỉ build một bản tungstenite).
 tokio-tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite", "macros", "migrate"] }
 toml = "1"
 sysinfo = { version = "0.40", default-features = false, features = ["system", "disk", "network"] }
+askama = "0.16"
+rust-embed = { version = "8", features = ["debug-embed"] }
+argon2 = { version = "0.6", default-features = false, features = ["alloc", "password-hash"] }
+totp-rs = { version = "6", default-features = false, features = ["alloc"] }
+qrcodegen = "1.8"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "ansi"] }
 

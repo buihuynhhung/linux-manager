@@ -3,6 +3,7 @@
 
 use fm_proto::{Fingerprint, Heartbeat, Hello, Inventory, InventoryHash, PackageSource};
 use sqlx::SqlitePool;
+use tokio::sync::broadcast;
 
 use crate::presence::StateStore;
 use crate::unix_now;
@@ -10,11 +11,25 @@ use crate::unix_now;
 #[derive(Debug, Clone)]
 pub struct SqliteStore {
     pool: SqlitePool,
+    /// `machine_id` của máy vừa đổi online/offline hoặc inventory; trang web
+    /// nghe kênh này để cập nhật qua SSE. Heartbeat không phát sự kiện.
+    events: broadcast::Sender<i64>,
 }
 
 impl SqliteStore {
     pub fn new(pool: SqlitePool) -> Self {
-        Self { pool }
+        let (events, _) = broadcast::channel(256);
+        Self { pool, events }
+    }
+
+    /// Nghe sự kiện thay đổi của máy.
+    pub fn subscribe(&self) -> broadcast::Receiver<i64> {
+        self.events.subscribe()
+    }
+
+    fn notify(&self, machine_id: i64) {
+        // Không ai nghe (chưa mở trang nào) thì bỏ qua.
+        let _ = self.events.send(machine_id);
     }
 
     /// Máy ứng với chứng chỉ client; `None` nếu chưa đăng ký hoặc đã thu hồi.
@@ -51,6 +66,7 @@ impl StateStore for SqliteStore {
         )
         .execute(&self.pool)
         .await?;
+        self.notify(machine_id);
         Ok(())
     }
 
@@ -106,6 +122,7 @@ impl StateStore for SqliteStore {
         sqlx::query!("UPDATE machines SET online = 0 WHERE id = ?", machine_id)
             .execute(&self.pool)
             .await?;
+        self.notify(machine_id);
         Ok(())
     }
 
@@ -176,6 +193,7 @@ impl StateStore for SqliteStore {
             .await?;
         }
         tx.commit().await?;
+        self.notify(machine_id);
         Ok(())
     }
 }

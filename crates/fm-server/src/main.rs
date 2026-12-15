@@ -11,8 +11,9 @@ use anyhow::{Context, bail};
 use fm_server::audit::Actor;
 use fm_server::config::Config;
 use fm_server::gateway::{self, AppState};
-use fm_server::pki::Ca;
-use fm_server::{db, enroll, unix_now};
+use fm_server::pki::{Ca, WEB_CA_CERT_FILE};
+use fm_server::web::{self, WebState};
+use fm_server::{auth, db, enroll, unix_now};
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
 
@@ -48,17 +49,43 @@ async fn open(config: &Config) -> anyhow::Result<(sqlx::SqlitePool, Ca)> {
 async fn serve(config: Config) -> anyhow::Result<()> {
     let (pool, ca) = open(&config).await?;
     let tls = gateway::tls_config(&ca, &config.server_names)?;
-    let state = AppState::new(pool, Arc::new(ca));
+    let state = AppState::new(pool.clone(), Arc::new(ca));
     // Vừa khởi động thì chưa máy nào có kết nối.
     state.store.reset_all_offline().await?;
-    let app = gateway::router(state);
-    let listener = TcpListener::bind(config.agent_listen)
+
+    let web_state = WebState::new(pool, state.store.clone());
+    if let Some(password) =
+        auth::ensure_first_admin(&web_state.pool, &web_state.hashing, unix_now()).await?
+    {
+        // Ngoại lệ có chủ đích của quy tắc không log bí mật (DESIGN.md): mật khẩu
+        // tạm chỉ in một lần, và lần đăng nhập đầu bắt đổi mật khẩu + bật TOTP.
+        tracing::warn!(
+            username = "admin",
+            temporary_password = %password,
+            "created the first admin account; log in and change the password now"
+        );
+    }
+    let web_ca = Ca::load_or_create_web(&config.ca_dir(), time::OffsetDateTime::now_utc())?;
+    let web_tls = web::tls_config(&web_ca, &config.server_names, config.web_cert.as_ref())?;
+    if config.web_cert.is_none() {
+        tracing::info!(
+            ca = %config.ca_dir().join(WEB_CA_CERT_FILE).display(),
+            "web certificate issued by the internal web CA; import this CA into browsers"
+        );
+    }
+
+    let agent_listener = TcpListener::bind(config.agent_listen)
         .await
         .with_context(|| format!("bind {}", config.agent_listen))?;
     tracing::info!(addr = %config.agent_listen, names = ?config.server_names, "agent gateway listening");
+    let web_listener = TcpListener::bind(config.web_listen)
+        .await
+        .with_context(|| format!("bind {}", config.web_listen))?;
+    tracing::info!(addr = %config.web_listen, "web UI listening");
 
     tokio::select! {
-        res = gateway::serve(listener, tls, app) => res,
+        res = gateway::serve(agent_listener, tls, gateway::router(state)) => res,
+        res = web::serve(web_listener, Some(web_tls), web::router(web_state)) => res,
         res = shutdown_signal() => {
             res?;
             tracing::info!("shutting down");

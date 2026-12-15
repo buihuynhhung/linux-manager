@@ -1,0 +1,3 @@
+<span data-machine="{{ status.id }}" data-src="/machines/{{ status.id }}/status" class="status">
+  {% if status.online %}<span class="badge on">Online</span>{% else %}<span class="badge off">Offline</span>{% if let Some(t) = status.last_seen %} <span class="muted">liên lạc lần cuối <time datetime="{{ t.iso }}">{{ t.text }}</time></span>{% endif %}{% endif %}
+</span>

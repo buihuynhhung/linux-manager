@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}Máy · Fleet manager{% endblock %}
+{% block content %}
+<div data-live="list">
+<h1>Máy <span class="muted small">{{ online_count }}/{{ rows.len() }} online</span></h1>
+{% if rows.is_empty() %}
+<p class="muted">Chưa có máy nào. Tạo token bằng <code>fm-server token create</code> rồi chạy <code>fm-agent enroll</code> trên máy trạm.</p>
+{% else %}
+<table class="list">
+  <thead><tr><th>Tên máy</th><th>Trạng thái</th><th>Liên lạc lần cuối</th><th>Hệ điều hành</th><th>Bản cập nhật</th><th></th></tr></thead>
+  <tbody>
+  {% for row in rows %}{% include "machine_row.html" %}{% endfor %}
+  </tbody>
+</table>
+{% endif %}
+</div>
+{% endblock %}

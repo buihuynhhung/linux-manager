@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block title %}Thiết lập tài khoản · Fleet manager{% endblock %}
+{% block content %}
+<section class="card narrow">
+  <h1>Thiết lập tài khoản {{ username }}</h1>
+  <p>Lần đăng nhập đầu: đặt mật khẩu mới và bật xác thực hai lớp.</p>
+  {% if let Some(error) = error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+  <ol class="steps">
+    <li>Mở ứng dụng xác thực (Google Authenticator, Microsoft Authenticator, Aegis…) và quét mã:
+      <div class="qr">{{ qr_svg|safe }}</div>
+      Hoặc nhập tay khóa: <code class="secret">{{ secret }}</code>
+    </li>
+    <li>
+      <form method="post" action="/setup">
+        <label>Mật khẩu mới (ít nhất {{ min_len }} ký tự)
+          <input name="password" type="password" minlength="{{ min_len }}" autocomplete="new-password" required></label>
+        <label>Nhập lại mật khẩu mới
+          <input name="confirm" type="password" minlength="{{ min_len }}" autocomplete="new-password" required></label>
+        <label>Mã 6 số trong ứng dụng
+          <input name="code" inputmode="numeric" pattern="[0-9 ]{6,7}" autocomplete="one-time-code" required></label>
+        <button type="submit">Lưu và đăng nhập</button>
+      </form>
+    </li>
+  </ol>
+</section>
+{% endblock %}
