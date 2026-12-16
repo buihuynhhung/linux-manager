@@ -1,224 +1,134 @@
 # fleet-manager
 
-Hệ thống quản lý máy Ubuntu tự xây bằng Rust, dành cho dưới 50 máy trạm, kể cả máy ở xa nối về qua VPN. Không phụ thuộc Landscape, Ubuntu Pro hay Fleet.
+**Quản lý cả dàn máy Ubuntu của công ty từ một trang web: biết máy nào đang bật, máy nào thiếu bản vá, rồi bấm một nút để cập nhật, khởi động lại hay tắt máy.**
 
-- **`fm-server`**: một binary chứa web UI, gateway cho agent và SQLite nhúng; chạy trong Docker Compose.
-- **`fm-agent`**: một binary chạy bằng systemd trên mỗi máy, tự kết nối ra server qua WebSocket + mTLS. Máy trạm không mở port nào.
+Tự host, viết bằng Rust, gồm đúng hai binary. Không cần Landscape, Ubuntu Pro, Ansible hay một máy chủ cơ sở dữ liệu riêng. Hợp với văn phòng có vài chục máy trạm, kể cả máy ở chi nhánh hay ở nhà nối về qua VPN.
 
-Thiết kế đầy đủ: [docs/DESIGN.md](docs/DESIGN.md).
+![Danh sách máy: thẻ tóm tắt, bộ lọc, bản vá bảo mật và cảnh báo của từng máy](docs/screenshots/machines.png)
 
-## Chức năng
+## Có phải thứ bạn đang tìm?
 
-| | Trạng thái |
-| --- | --- |
-| Đăng ký máy bằng token dùng một lần, CA nội bộ, chứng chỉ client ed25519 | ✅ |
-| Kết nối mTLS, heartbeat 30 giây, online/offline (timeout 90 giây) | ✅ |
-| Inventory: phần cứng, hệ điều hành, mạng, gói deb/snap, bản cập nhật đang chờ, cần khởi động lại | ✅ |
-| Web UI: đăng nhập mật khẩu + TOTP, danh sách máy, chi tiết máy, cập nhật trực tiếp qua SSE | ✅ |
-| Docker Compose, unit systemd, gói `.deb` | ✅ |
-| Lệnh `refresh` / `update` / `reboot` / `shutdown`, hàng đợi lệnh, xác nhận lần hai, lịch sử, audit | ✅ |
-| Server phát gói `.deb` của agent (`/download/fm-agent.deb` ở cổng 8443) | ✅ |
-| Thao tác hàng loạt, tag, tìm máy theo phần mềm, vai trò viewer, tự cập nhật agent | ⏳ giai đoạn 3 |
+fleet-manager dành cho bạn nếu:
 
-Agent chỉ thực thi 4 action cố định ở trên; không có đường nào chạy shell hay lệnh tùy ý từ server.
+- Bạn là IT của một công ty nhỏ hoặc vừa, quản lý **dưới 50 máy Ubuntu** (máy kế toán, kho, lễ tân, phòng lab…).
+- Bạn đang phải SSH vào từng máy để chạy `apt upgrade`, hoặc không chắc máy nào đã vá lỗ hổng mới nhất.
+- Bạn muốn biết ngay **máy nào cần chú ý**: thiếu bản vá bảo mật, chờ khởi động lại, sắp đầy đĩa, hay mất liên lạc nhiều ngày.
+- Bạn cần cho người khác xem tình trạng máy mà **không giao quyền root** hay quyền chạy lệnh.
+- Bạn muốn một công cụ **cài trong 10 phút**, chạy bằng Docker Compose, dữ liệu nằm gọn trong một file SQLite.
 
-## Kiến trúc
+Không hợp nếu bạn cần điều khiển màn hình từ xa, quản lý Windows/macOS, biểu đồ hiệu năng dài hạn, đăng nhập bằng LDAP/AD, hoặc chạy script tùy ý trên máy trạm (cố ý không có, xem [Bảo mật](#bảo-mật)).
+
+## Bạn làm được gì
+
+### Nhìn toàn cảnh trong một trang
+
+- Trạng thái **online/offline** theo thời gian thực (heartbeat 30 giây, trang tự cập nhật qua SSE, không cần F5).
+- Thẻ đếm nhanh: tổng số máy, online, có bản vá bảo mật, cần khởi động lại, **cần chú ý**. Bấm vào thẻ là lọc.
+- Lọc theo tên, IP, trạng thái, tag (phòng ban, tầng, chi nhánh…), việc cần làm. Xuất danh sách ra **CSV**.
+
+### Biết rõ từng máy
+
+![Chi tiết một máy: phần cứng, hệ điều hành, tình trạng hiện tại và các nút điều khiển](docs/screenshots/detail.png)
+
+- Phần cứng (hãng, model, serial, BIOS, CPU, RAM), hệ điều hành, kernel, card mạng.
+- CPU, RAM, đĩa, uptime, ai đang đăng nhập.
+- Danh sách **bản cập nhật đang chờ**, đánh dấu riêng bản vá bảo mật.
+- Toàn bộ phần mềm đã cài (deb và snap). Trang **Phần mềm** tìm ngược lại: máy nào đang cài `anydesk`, máy nào còn Chrome bản cũ, và xuất kết quả ra CSV.
+
+### Ra lệnh, từng máy hoặc hàng loạt
+
+- Bốn thao tác: **Làm mới**, **Cập nhật** (chỉ bản vá bảo mật hoặc tất cả, kể cả snap), **Khởi động lại**, **Tắt máy**.
+- Hẹn chờ 0–30 phút và gửi **lời nhắn hiện trên màn hình** người đang dùng máy ("Hãy lưu công việc…").
+- Chọn nhiều máy ở danh sách để làm cùng lúc. Thao tác nguy hiểm luôn có bước xác nhận lần hai.
+- Máy đang tắt? Lệnh **xếp hàng chờ** và chạy khi máy bật lại, trong hạn chót. Lệnh chưa chạy thì hủy được.
+
+### Tự động hóa bảo trì
+
+![Lịch bảo trì: vá bảo mật tối thứ Sáu, tắt máy kho cuối ngày](docs/screenshots/schedules.png)
+
+- **Lịch bảo trì** theo tuần: "vá bảo mật mọi máy 19:00 thứ Sáu", "tắt máy kho HCM 18:30 thứ Hai đến thứ Sáu".
+- Agent **tự cập nhật** khi có bản mới, chỉ nhận gói có chữ ký ed25519 hợp lệ. Khóa ký giữ ngoại tuyến, không nằm trên server.
+
+### Kiểm soát và truy vết
+
+![Lịch sử lệnh: ai ra lệnh gì, cho máy nào, kết quả và log](docs/screenshots/history.png)
+
+- **Lịch sử lệnh** kèm mã thoát và log của từng lần chạy; lọc theo người, lệnh, trạng thái, ngày.
+- **Audit log** ghi mọi thao tác của admin (chỉ thêm, không sửa, không xóa), có lọc và phân trang.
+- Hai vai trò: `admin` ra lệnh và quản lý người dùng, `viewer` chỉ xem.
+- **Thu hồi máy** khi máy hỏng hoặc thanh lý: chứng chỉ bị vô hiệu ngay.
+
+## Cách hoạt động
 
 ```
- Admin (trình duyệt) ──HTTPS :443──►┌──────────── fm-server ────────────┐
-                                    │  Web UI + API (TOTP, SSE)         │
-                                    │  Agent gateway (mTLS, presence)   │◄── WebSocket mTLS :8443 ── fm-agent (LAN)
-                                    │  SQLite fm.db (WAL)               │◄── WebSocket mTLS :8443 ── fm-agent (VPN)
-                                    └───────────────────────────────────┘
+ Trình duyệt admin ──HTTPS :443──►┌──────────── fm-server ────────────┐
+                                  │  Web UI (mật khẩu + TOTP, SSE)    │
+                                  │  Gateway agent (mTLS, presence)   │◄── WebSocket mTLS :8443 ── fm-agent (LAN)
+                                  │  SQLite fm.db                     │◄── WebSocket mTLS :8443 ── fm-agent (VPN)
+                                  └───────────────────────────────────┘
 ```
 
-| Thư mục | Nội dung |
-| --- | --- |
-| `crates/fm-proto` | Kiểu tin nhắn agent ↔ server (serde), kiểm tra phạm vi ngay khi deserialize |
-| `crates/fm-agent` | Agent: enroll, kết nối, heartbeat, thu thập inventory |
-| `crates/fm-server` | Server: CA, enrollment, gateway, presence, web UI (askama + htmx), migration sqlx |
-| `deploy` | Dockerfile, docker-compose, unit systemd của agent |
-| `xtask` | Việc phụ cho dev (`cargo xtask dev-db`) |
-| `docs` | Thiết kế và các bước phát triển |
+- **`fm-server`**: một binary chứa web UI, cổng cho agent và SQLite nhúng. Chạy trong Docker Compose; cần khoảng 1 vCPU, 512 MB RAM, 5 GB đĩa.
+- **`fm-agent`**: một binary tĩnh cài bằng gói `.deb`, chạy bằng systemd, dùng dưới 20 MB RAM. Agent **tự kết nối ra** server, nên máy trạm không phải mở cổng nào và vẫn quản lý được khi nằm sau NAT/VPN.
 
-## Build
+## Bắt đầu nhanh
 
-Cần Rust stable (edition 2024).
+**1. Dựng server** (máy có Docker, LAN và VPN đều tới được):
 
 ```bash
-# DB mẫu để macro sqlx::query! kiểm tra SQL lúc biên dịch (đường dẫn trong .env)
-cargo xtask dev-db
-
-cargo build --release
-```
-
-Bản phát hành là binary tĩnh `x86_64-unknown-linux-musl`, build trong Docker (không cần cài Rust):
-
-```bash
-# Image server
-docker build -f deploy/Dockerfile.server -t fm-server .
-
-# Gói .deb của agent, ra thư mục dist/
-docker build -f deploy/Dockerfile.server --target agent-deb --output dist .
-```
-
-Trên máy Linux có Rust và `cargo-deb`: `cargo deb -p fm-agent --target x86_64-unknown-linux-musl`.
-
-## Triển khai
-
-### Server (Docker Compose)
-
-```bash
-cd deploy
-echo 'FM_SERVER_NAMES=fm.cba-ops,10.8.0.1' > .env   # tên/IP mà agent và trình duyệt dùng
+git clone https://github.com/buihuynhhung/linux-manager && cd linux-manager/deploy
+echo 'FM_SERVER_NAMES=fm.congty.local,10.8.0.1' > .env   # tên/IP mà agent và trình duyệt dùng
 docker compose up -d --build
-docker compose logs fm-server | grep temporary_password  # mật khẩu tạm của admin, lần đầu
+docker compose logs fm-server | grep temporary_password  # mật khẩu tạm của admin
 docker compose cp fm-server:/data/ca/web-ca.crt .       # import vào trình duyệt
-docker compose exec fm-server /fm-server token create   # token đăng ký máy
 ```
 
-Container chạy bằng user 10001, filesystem chỉ đọc trừ volume `/data`, healthcheck là `fm-server healthcheck`. Chỉ mở cổng 443 và 8443 cho LAN và dải VPN.
+Mở `https://fm.congty.local`, đăng nhập bằng `admin` và mật khẩu tạm, đặt mật khẩu mới, quét mã TOTP.
 
-### Agent (gói .deb)
-
-Image server đóng sẵn gói agent và phát ở `https://<server>:8443/download/fm-agent.deb` (không cần đăng nhập), kèm `fm-agent.deb.sha256`. Trang **Cài agent** trên web hiện đúng lệnh cho server của bạn, kèm SHA-256:
+**2. Thêm máy**: vào trang **Cài agent** để lấy token và lệnh cài đúng cho server của bạn, rồi chạy trên máy Ubuntu:
 
 ```bash
-# Máy mới: chưa có CA của server nên tải bằng -k, rồi đối chiếu SHA-256 trên trang Cài agent
-curl -fk -o fm-agent.deb https://fm.cba-ops:8443/download/fm-agent.deb
-echo "<sha256>  fm-agent.deb" | sha256sum -c
+curl -fk -o fm-agent.deb https://fm.congty.local:8443/download/fm-agent.deb
+echo "<sha256 trên trang Cài agent>  fm-agent.deb" | sha256sum -c
 sudo dpkg -i fm-agent.deb
-sudo fm-agent enroll --server fm.cba-ops:8443 --token <token>
+sudo fm-agent enroll --server fm.congty.local:8443 --token <token>
 sudo systemctl start fm-agent
-journalctl -u fm-agent -f
-
-# Máy đã enroll: tải bằng CA đã ghim; dpkg -i cài đè kể cả khi số phiên bản chưa đổi
-curl -f --cacert /etc/fm-agent/ca.crt -o fm-agent.deb https://fm.cba-ops:8443/download/fm-agent.deb
-sudo dpkg -i fm-agent.deb && sudo systemctl restart fm-agent
 ```
 
-Service được bật sẵn nhưng chỉ chạy khi đã có `/etc/fm-agent/config.toml`, nên khởi động lại máy sau khi enroll là agent tự chạy. (Gói 0.1.0 chưa bật unit khi cài: trên máy đã cài 0.1.0 chạy `sudo systemctl enable fm-agent` một lần, hoặc cài gói 0.2.0 trở lên.)
+Vài giây sau máy hiện trên trang danh sách, kèm đầy đủ phần cứng, phần mềm và bản cập nhật đang chờ.
 
-### Tự cập nhật agent
-
-Agent từ bản 0.2.0 tự cài gói mới mà server phát, nếu gói có chữ ký ed25519 hợp lệ và phiên bản cao hơn bản đang chạy. Khóa riêng không nằm trên server.
-
-Tạo khóa, một lần, trên máy an toàn:
-
-```bash
-cargo xtask update-keygen --key ~/fm-secrets/fm-update.key   # khóa riêng: cất ngoại tuyến, không commit
-git add deploy/agent-update.pub && git commit -m "build: add agent update public key"
-```
-
-Build lại gói agent (khóa công khai được nhúng vào binary) và cài tay một lần lên mọi máy đang chạy bản chưa có khóa (0.1.0), theo mục trên.
-
-Mỗi lần phát hành:
-
-```bash
-# 1. Tăng version trong Cargo.toml (workspace), ví dụ 0.2.0 → 0.3.0
-# 2. Build gói
-docker build -f deploy/Dockerfile.server --target agent-deb --output dist .
-# 3. Ký, chép thành deploy/dist/fm-agent.deb + fm-agent.deb.sig
-cargo xtask sign --key ~/fm-secrets/fm-update.key --out deploy/dist dist/fm-agent_0.3.0-1_amd64.deb
-# 4. Bỏ dấu # ở dòng "- ./dist:/dist:ro" trong deploy/docker-compose.yml (lần đầu), rồi
-cd deploy && docker compose up -d --force-recreate
-```
-
-Khi server khởi động lại, mọi agent nối lại, thấy bản mới trong `welcome`, tải gói qua kênh mTLS, kiểm tra chữ ký và SHA-256, cài bằng `dpkg -i`, rồi tự khởi động lại. Trang **Cài agent** hiện phiên bản đã ký; cột phiên bản agent ở trang máy cho biết máy nào đã lên. Mỗi phiên bản chỉ được thử một lần trong 24 giờ trên mỗi máy; xem lỗi bằng `journalctl -u fm-agent | grep "agent update"`. Không có `dpkg-deb` trên máy ký thì thêm `--version 0.3.0`.
-
-### Người dùng
-
-Admin vào **Người dùng** (`/users`) để thêm tài khoản `admin` hoặc `viewer` (chỉ xem), đổi vai trò, hoặc đặt lại mật khẩu. Server sinh mật khẩu tạm và hiện một lần; lần đăng nhập đầu người dùng phải đặt mật khẩu mới và quét mã TOTP. Không tự hạ quyền được chính mình, và luôn phải còn ít nhất một admin.
-
-### Backup
-
-**Cơ sở dữ liệu** (`fm.db`): chạy `deploy/fm-backup.sh` mỗi đêm trên host bằng systemd timer. Script dùng `sqlite3 .backup` (an toàn khi server đang chạy), kiểm tra bản sao bằng `PRAGMA quick_check`, và giữ 14 bản mới nhất trong `/var/backups/fm` (quyền 0700).
-
-```bash
-sudo apt install sqlite3
-sudo install -m 0755 deploy/fm-backup.sh /usr/local/sbin/fm-backup.sh
-sudo install -m 0644 deploy/fm-backup.service deploy/fm-backup.timer /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now fm-backup.timer
-sudo systemctl start fm-backup.service && journalctl -u fm-backup -n 20   # chạy thử
-```
-
-Mặc định script tìm `fm.db` trong volume Docker `deploy_fm-data` (tên volume = tên thư mục Compose + `_fm-data`). Khác thì đặt `FM_VOLUME` hoặc `FM_DB` trong unit; `FM_BACKUP_DIR` và `FM_KEEP` đổi nơi lưu và số bản. Nên chép `/var/backups/fm` sang một máy khác (rsync, NAS).
-
-Khôi phục: dừng server, chép bản backup đè lên `fm.db` trong volume (xóa `fm.db-wal`, `fm.db-shm` nếu có), giữ chủ sở hữu 10001, rồi chạy lại:
-
-```bash
-cd deploy && docker compose stop fm-server
-V=$(docker volume inspect -f '{{.Mountpoint}}' deploy_fm-data)
-sudo rm -f "$V/fm.db-wal" "$V/fm.db-shm"
-sudo install -o 10001 -g 10001 -m 0600 /var/backups/fm/fm-<ngày>.db "$V/fm.db"
-docker compose start fm-server
-```
-
-Agent tự gửi lại inventory khi kết nối (hash khác), nên khôi phục bản cũ không làm sai dữ liệu máy; lệnh và audit sau thời điểm backup thì mất.
-
-**Thư mục CA** (`ca/` trong volume): backup riêng, **một lần** sau lần chạy đầu và mỗi khi thư mục này đổi (CA hạn 20 năm, chứng chỉ server được cấp lại lúc khởi động nhưng không cần backup). Mất `ca.key` thì phải enroll lại mọi máy; lộ `ca.key` thì ai có nó giả được server và máy trạm. Vì vậy không để CA chung với backup DB hằng đêm:
-
-```bash
-V=$(docker volume inspect -f '{{.Mountpoint}}' deploy_fm-data)
-sudo tar -C "$V" -czf - ca | gpg --symmetric --cipher-algo AES256 -o fm-ca-$(date +%F).tar.gz.gpg
-```
-
-Cất file mã hóa ở hai nơi ngoại tuyến (USB trong két, kho mật khẩu của công ty), mật khẩu giữ riêng. Khôi phục: giải mã vào `ca/` của volume trước khi chạy server, chủ sở hữu 10001.
-
-## Chạy thử khi phát triển
-
-### Server
-
-Cấu hình qua biến môi trường:
-
-| Biến | Mặc định | Ý nghĩa |
-| --- | --- | --- |
-| `FM_DATA_DIR` | `/data` | Chứa `fm.db` và thư mục `ca/` |
-| `FM_AGENT_LISTEN` | `0.0.0.0:8443` | Cổng cho agent |
-| `FM_WEB_LISTEN` | `0.0.0.0:443` | Cổng trang quản lý |
-| `FM_SERVER_NAMES` | `localhost` | Tên DNS/IP ghi vào chứng chỉ server, cách nhau bằng dấu phẩy |
-| `FM_WEB_CERT`, `FM_WEB_KEY` | — | Chứng chỉ và khóa PEM của công ty cho cổng 443 (đặt cả hai hoặc không đặt) |
-| `RUST_LOG` | `info` | Mức log |
-
-```bash
-FM_DATA_DIR=./data FM_WEB_LISTEN=127.0.0.1:8444 FM_SERVER_NAMES=localhost \
-  cargo run -p fm-server
-```
-
-Lần chạy đầu, server tạo hai CA nội bộ trong `$FM_DATA_DIR/ca/` (kênh agent và trang quản lý) cùng tài khoản `admin`; mật khẩu tạm được in ra log đúng một lần. Import `ca/web-ca.crt` vào trình duyệt, mở trang quản lý, đăng nhập rồi đặt mật khẩu mới và quét mã TOTP.
-
-### Đăng ký một máy
-
-Trên server, tạo token (dùng một lần, hết hạn sau 24 giờ):
-
-```bash
-FM_DATA_DIR=./data cargo run -p fm-server -- token create
-```
-
-Trên máy Ubuntu, với quyền root:
-
-```bash
-fm-agent enroll --server <tên-server>:8443 --token <token>
-fm-agent run
-```
-
-`enroll` sinh khóa ed25519 ngay trên máy (khóa không rời máy), lấy chứng chỉ client và ghi cấu hình vào `/etc/fm-agent/`. `run` đọc `/etc/fm-agent/config.toml` (đổi bằng `--config`).
+Build từ mã nguồn, tự cập nhật agent, người dùng, backup và biến môi trường: xem [docs/OPERATIONS.md](docs/OPERATIONS.md).
 
 ## Bảo mật
 
-- Server có quyền ra lệnh cho mọi máy: chỉ mở cổng 443 và 8443 cho LAN và dải VPN, không mở ra internet.
-- Kênh agent dùng mTLS (TLS 1.3); agent chỉ tin CA được ghim lúc enroll.
-- Trang quản lý: argon2id + TOTP, cookie `__Host-` `HttpOnly`/`Secure`/`SameSite=Strict`, CSP không script inline, chống dò mật khẩu.
-- Mọi thao tác của admin ghi vào `audit_log` (chỉ thêm, không sửa, không xóa).
-- Thư mục `ca/` phải backup riêng, mã hóa, ngoại tuyến (xem mục Backup): mất CA thì phải đăng ký lại toàn bộ máy.
-- Hai vai trò: `admin` được ra lệnh, sửa tag, quản lý người dùng; `viewer` chỉ xem.
+Một công cụ ra lệnh được cho mọi máy là mục tiêu hấp dẫn, nên fleet-manager được thiết kế để hỏng ít nhất có thể:
+
+- **Không có đường chạy lệnh tùy ý.** Agent chỉ biết đúng 4 thao tác cố định; mọi tham số từ mạng được kiểm tra kiểu và phạm vi. Kể cả khi server bị chiếm, kẻ tấn công cũng không chạy được shell trên máy trạm.
+- **mTLS hai chiều** (TLS 1.3) giữa agent và server, CA nội bộ tự sinh. Khóa riêng của máy sinh ngay trên máy và không bao giờ rời máy; đăng ký bằng token dùng một lần, hết hạn sau 24 giờ.
+- **Đăng nhập mật khẩu (argon2id) + TOTP bắt buộc**, cookie `__Host-` `HttpOnly`/`Secure`/`SameSite=Strict`, CSP không cho script inline, chống dò mật khẩu.
+- **Gói agent có chữ ký** ed25519 cho tự cập nhật; khóa ký giữ ngoại tuyến.
+- Container chạy user không phải root, filesystem chỉ đọc trừ volume dữ liệu.
+
+Chỉ mở cổng 443 và 8443 cho LAN và dải VPN, không mở ra internet. Thư mục CA phải sao lưu riêng, mã hóa và cất ngoại tuyến (xem [OPERATIONS.md](docs/OPERATIONS.md#backup)).
+
+## Công nghệ
+
+Rust (edition 2024) · axum · tokio · rustls · sqlx + SQLite (WAL) · askama + htmx (không Node, không bundler) · Docker Compose · systemd.
+
+| Thư mục | Nội dung |
+| --- | --- |
+| `crates/fm-proto` | Kiểu tin nhắn agent ↔ server, kiểm tra phạm vi ngay khi deserialize |
+| `crates/fm-agent` | Agent: đăng ký, kết nối, heartbeat, inventory, thực thi lệnh |
+| `crates/fm-server` | Server: CA, gateway, presence, hàng đợi lệnh, lịch, web UI, migration |
+| `deploy` | Dockerfile, docker-compose, unit systemd, script backup |
+| `docs` | [Thiết kế](docs/DESIGN.md), [vận hành](docs/OPERATIONS.md), các bước phát triển |
 
 ## Phát triển
 
-Quy ước làm việc ở [CLAUDE.md](CLAUDE.md), các bước ở [docs/PROMPTS.md](docs/PROMPTS.md). Trước mỗi commit:
+Quy ước làm việc ở [CLAUDE.md](CLAUDE.md), thiết kế ở [docs/DESIGN.md](docs/DESIGN.md). Chạy thử cục bộ ở [OPERATIONS.md](docs/OPERATIONS.md#chạy-thử-khi-phát-triển). Trước mỗi commit:
 
 ```bash
+cargo xtask dev-db        # DB mẫu cho sqlx::query!, chạy một lần sau khi clone hoặc thêm migration
 cargo fmt --all
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
@@ -227,3 +137,5 @@ cargo test --workspace
 ## Giấy phép
 
 Mã nguồn nội bộ, không phát hành công khai (`LicenseRef-Proprietary`).
+
+<sub>Ảnh chụp màn hình dùng dữ liệu mẫu.</sub>
