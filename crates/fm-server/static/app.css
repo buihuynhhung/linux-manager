@@ -22,8 +22,9 @@ table.list { width: 100%; border-collapse: collapse; background: #fff; }
 table.list th, table.list td { text-align: left; padding: .5rem .6rem; border-bottom: 1px solid var(--line); vertical-align: top; }
 table.list th { font-weight: 600; color: var(--muted); font-size: .85rem; }
 table.compact td, table.compact th { padding: .3rem .5rem; font-size: .9rem; }
-dl { display: grid; grid-template-columns: max-content 1fr; gap: .3rem 1rem; margin: 0; }
-dt { color: var(--muted); }
+/* Cột nhãn tối đa 40% (nhãn dài như đường dẫn mount thì xuống dòng ở nhãn), cột giá trị luôn còn chỗ. */
+dl { display: grid; grid-template-columns: fit-content(40%) minmax(0, 1fr); gap: .3rem 1rem; margin: 0; }
+dt { color: var(--muted); overflow-wrap: anywhere; }
 dd { margin: 0; overflow-wrap: anywhere; }
 .badge { display: inline-block; padding: .05rem .5rem; border-radius: 999px; font-size: .8rem; font-weight: 600; color: #fff; }
 .badge.on { background: var(--on); }

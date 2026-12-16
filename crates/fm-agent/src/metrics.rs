@@ -52,21 +52,24 @@ impl Metrics for SystemMetrics {
         self.disks.refresh(true);
         self.networks.refresh(true);
 
-        let mut seen = BTreeSet::new();
-        let disks = self
-            .disks
-            .iter()
-            .filter(|d| {
-                let fs = d.file_system().to_string_lossy();
-                d.total_space() > 0 && !SKIPPED_FS.contains(&fs.as_ref())
-            })
-            .filter(|d| seen.insert(d.mount_point().to_path_buf()))
-            .map(|d| DiskUsage {
-                mount: d.mount_point().to_string_lossy().into_owned(),
-                total: d.total_space(),
-                used: d.total_space().saturating_sub(d.available_space()),
-            })
-            .collect();
+        let disks = one_mount_per_device(
+            self.disks
+                .iter()
+                .filter(|d| {
+                    let fs = d.file_system().to_string_lossy();
+                    d.total_space() > 0 && !SKIPPED_FS.contains(&fs.as_ref())
+                })
+                .map(|d| {
+                    (
+                        d.name().to_string_lossy().into_owned(),
+                        DiskUsage {
+                            mount: d.mount_point().to_string_lossy().into_owned(),
+                            total: d.total_space(),
+                            used: d.total_space().saturating_sub(d.available_space()),
+                        },
+                    )
+                }),
+        );
 
         let ips: BTreeSet<IpAddr> = self
             .networks
@@ -88,6 +91,32 @@ impl Metrics for SystemMetrics {
     }
 }
 
+/// Mỗi thiết bị (`/dev/…`) chỉ báo một lần, ở điểm mount ngắn nhất: bind
+/// mount của cùng một filesystem (snap như `/var/snap/firefox/common/host-hunspell`,
+/// `StateDirectory`/`PrivateTmp` của systemd như `/var/lib/fm-agent`, `/var/tmp`)
+/// lặp lại đúng số liệu của `/` nên bỏ đi. Giữ thứ tự theo điểm mount.
+pub(crate) fn one_mount_per_device(
+    disks: impl IntoIterator<Item = (String, DiskUsage)>,
+) -> Vec<DiskUsage> {
+    let mut best: std::collections::BTreeMap<String, DiskUsage> = Default::default();
+    for (device, disk) in disks {
+        let shorter = |old: &DiskUsage| {
+            let depth = |m: &str| m.split('/').filter(|p| !p.is_empty()).count();
+            (depth(&disk.mount), disk.mount.len()) < (depth(&old.mount), old.mount.len())
+        };
+        match best.get(&device) {
+            Some(old) if !shorter(old) => {}
+            _ => {
+                best.insert(device, disk);
+            }
+        }
+    }
+    let mut out: Vec<DiskUsage> = best.into_values().collect();
+    out.sort_by(|a, b| a.mount.cmp(&b.mount));
+    out.dedup_by(|a, b| a.mount == b.mount);
+    out
+}
+
 /// Bỏ loopback và IPv6 link-local (fe80::/10).
 pub(crate) fn reportable_ip(ip: &IpAddr) -> bool {
     match ip {
@@ -101,6 +130,31 @@ pub(crate) fn reportable_ip(ip: &IpAddr) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn disk(mount: &str, used: u64) -> DiskUsage {
+        DiskUsage {
+            mount: mount.into(),
+            total: 233,
+            used,
+        }
+    }
+
+    #[test]
+    fn bind_mounts_of_the_same_device_are_reported_once() {
+        let out = one_mount_per_device([
+            (
+                "/dev/nvme0n1p2".into(),
+                disk("/var/snap/firefox/common/host-hunspell", 229),
+            ),
+            ("/dev/nvme0n1p2".into(), disk("/var/lib/fm-agent", 229)),
+            ("/dev/nvme0n1p2".into(), disk("/", 229)),
+            ("/dev/nvme0n1p1".into(), disk("/boot/efi", 6)),
+            ("/dev/nvme0n1p2".into(), disk("/var/tmp", 229)),
+            ("/dev/sdb1".into(), disk("/data", 10)),
+        ]);
+        let mounts: Vec<&str> = out.iter().map(|d| d.mount.as_str()).collect();
+        assert_eq!(mounts, ["/", "/boot/efi", "/data"]);
+    }
 
     #[test]
     fn filters_loopback_and_link_local() {
