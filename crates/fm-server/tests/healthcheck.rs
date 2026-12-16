@@ -16,6 +16,7 @@ fn config(server: &TestServer, web: std::net::SocketAddr) -> Config {
         server_names: vec!["127.0.0.1".into()],
         web_listen: web,
         web_cert: None,
+        agent_deb: server.dir.0.join("fm-agent.deb"),
     }
 }
 

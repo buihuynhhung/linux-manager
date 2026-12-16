@@ -22,6 +22,7 @@ use sqlx::SqlitePool;
 use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
 
+use crate::agent_package::{self, AgentPackage};
 use crate::enroll::{self, EnrollError};
 use crate::pki::{self, Ca};
 use crate::presence::{self, PresenceConfig, Registry, Transport};
@@ -41,6 +42,8 @@ pub struct AppState {
     pub store: SqliteStore,
     pub registry: Registry,
     pub presence: PresenceConfig,
+    /// Gói `.deb` của agent cho máy trạm tải về (nếu image có đóng sẵn).
+    pub package: Option<Arc<AgentPackage>>,
 }
 
 impl AppState {
@@ -51,6 +54,7 @@ impl AppState {
             ca,
             registry: Registry::default(),
             presence: PresenceConfig::default(),
+            package: None,
         }
     }
 }
@@ -82,6 +86,19 @@ pub fn router(state: AppState) -> Router {
             post(enroll_handler).layer(DefaultBodyLimit::max(ENROLL_BODY_LIMIT)),
         )
         .route("/agent", get(agent_ws))
+        // Không cần chứng chỉ client: máy chưa enroll cũng tải được.
+        .route(
+            agent_package::DOWNLOAD_PATH,
+            get(|State(s): State<AppState>| async move {
+                agent_package::deb_response(s.package.as_deref())
+            }),
+        )
+        .route(
+            agent_package::SHA256_PATH,
+            get(|State(s): State<AppState>| async move {
+                agent_package::sha256_response(s.package.as_deref())
+            }),
+        )
         // Cho `fm-server healthcheck` (healthcheck của Docker Compose).
         .route("/healthz", get(|| async { "ok" }))
         .with_state(state)

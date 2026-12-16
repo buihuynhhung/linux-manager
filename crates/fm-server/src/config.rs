@@ -9,6 +9,8 @@
 //! - `FM_WEB_CERT`, `FM_WEB_KEY`: file PEM (chuỗi chứng chỉ, khóa riêng) cho trang
 //!   quản lý nếu muốn dùng chứng chỉ của công ty; phải đặt cả hai hoặc không đặt.
 //!   Không đặt thì server tự cấp từ CA web nội bộ (`<data>/ca/web-ca.crt`).
+//! - `FM_AGENT_DEB`: gói `.deb` của agent để máy trạm tải về, mặc định
+//!   `/dist/fm-agent.deb` (image Docker đóng sẵn). Không có file thì bỏ qua.
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -23,6 +25,7 @@ pub struct Config {
     pub web_listen: SocketAddr,
     /// (chứng chỉ, khóa) của công ty cho cổng 443, nếu có.
     pub web_cert: Option<(PathBuf, PathBuf)>,
+    pub agent_deb: PathBuf,
 }
 
 impl Config {
@@ -56,11 +59,27 @@ impl Config {
                 .parse()
                 .with_context(|| format!("FM_WEB_LISTEN={web_listen}"))?,
             web_cert,
+            agent_deb: PathBuf::from(var("FM_AGENT_DEB", "/dist/fm-agent.deb")),
         })
     }
 
     pub fn db_path(&self) -> PathBuf {
         self.data_dir.join("fm.db")
+    }
+
+    /// `host:port` mà máy trạm dùng để tới cổng agent (tên đầu tiên trong
+    /// `FM_SERVER_NAMES`).
+    pub fn agent_address(&self) -> String {
+        let name = self
+            .server_names
+            .first()
+            .map_or("localhost", String::as_str);
+        let host = if name.contains(':') {
+            format!("[{name}]")
+        } else {
+            name.to_owned()
+        };
+        format!("{host}:{}", self.agent_listen.port())
     }
 
     pub fn ca_dir(&self) -> PathBuf {
