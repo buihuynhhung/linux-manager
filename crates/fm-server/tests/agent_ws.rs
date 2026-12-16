@@ -9,15 +9,18 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::{TempDir, TestServer};
+use fm_agent::commands::{CommandGate, DoneLog};
 use fm_agent::config::{AgentConfig, CONFIG_FILE};
 use fm_agent::connection::{AgentIdentity, Connector, run_forever};
 use fm_agent::enroll::enroll;
 use fm_agent::inventory::{Collect, InventoryHandle, build, spawn_collector};
 use fm_agent::metrics::Metrics;
 use fm_proto::{
-    CpuPct, DiskUsage, Hardware, Heartbeat, Hostname, Inventory, OsInfo, Package, PackageSource,
-    PendingUpdate,
+    Action, CpuPct, DiskUsage, Hardware, Heartbeat, Hostname, Inventory, OsInfo, Package,
+    PackageSource, PendingUpdate, Uuid,
 };
+use fm_server::audit::Actor;
+use fm_server::commands;
 use rustls::RootCertStore;
 use rustls::pki_types::ServerName;
 use tokio::net::TcpStream;
@@ -116,9 +119,12 @@ impl Collect for FakeInventory {
 
 fn spawn_agent(config: &AgentConfig, inventory: InventoryHandle) -> tokio::task::JoinHandle<()> {
     let connector = Connector::from_config(config).unwrap();
+    // done.log nằm cạnh chứng chỉ, trong thư mục tạm của test.
+    let done_log = config.cert_file.with_file_name("done.log");
+    let mut gate = CommandGate::new(DoneLog::open(&done_log).unwrap());
     tokio::spawn(async move {
         let mut metrics = FakeMetrics;
-        run_forever(&connector, &identity(), &mut metrics, &inventory).await;
+        run_forever(&connector, &identity(), &mut metrics, &inventory, &mut gate).await;
     })
 }
 
@@ -406,6 +412,65 @@ async fn reconnecting_agent_does_not_resend_unchanged_inventory() {
         .unwrap();
     let agent = spawn_agent(&config, inventory);
     eventually(|| async { stored_hash(&server, machine_id).await.is_some() }).await;
+    agent.abort();
+    let _ = agent.await;
+}
+
+async fn command_row(server: &TestServer, id: Uuid) -> (String, Option<String>) {
+    let id = id.to_string();
+    let row = sqlx::query!("SELECT status, log FROM commands WHERE id = ?", id)
+        .fetch_one(&server.pool)
+        .await
+        .unwrap();
+    (row.status, row.log)
+}
+
+#[tokio::test]
+async fn command_created_offline_runs_once_when_the_machine_comes_back() {
+    let server = TestServer::start().await;
+    let dir = TempDir::new("ws-command");
+    let (machine_id, config) = enrolled_agent(&server, &dir).await;
+
+    // Máy offline lúc admin bấm: lệnh nằm chờ.
+    let cmd_id = commands::create(
+        &server.pool,
+        &server.state.registry,
+        machine_id,
+        &Action::Refresh,
+        Actor::System,
+        fm_server::unix_now(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(command_row(&server, cmd_id).await.0, "pending");
+
+    // Máy online lại: lệnh được gửi, agent chạy và trả kết quả.
+    let (inventory, _collector) = spawn_collector(FakeInventory::default());
+    let agent = spawn_agent(&config, inventory.clone());
+    eventually(|| async { command_row(&server, cmd_id).await.0 == "done" }).await;
+    assert_eq!(
+        command_row(&server, cmd_id).await.1.as_deref(),
+        Some("inventory refresh requested")
+    );
+    agent.abort();
+    let _ = agent.await;
+    eventually(|| async { !is_online(&server, machine_id).await }).await;
+
+    // Giả sử cmd_result bị mất cùng kết nối: server còn thấy `sent` và gửi lại
+    // khi agent (đã khởi động lại) nối vào. Agent không chạy lần hai, chỉ trả
+    // lại kết quả đã ghi trong done.log.
+    let id = cmd_id.to_string();
+    sqlx::query!(
+        "UPDATE commands SET status = 'sent', log = NULL WHERE id = ?",
+        id
+    )
+    .execute(&server.pool)
+    .await
+    .unwrap();
+    let agent = spawn_agent(&config, inventory);
+    eventually(|| async { command_row(&server, cmd_id).await.0 == "done" }).await;
+    let log = command_row(&server, cmd_id).await.1.unwrap();
+    assert!(log.contains("not run again"), "{log}");
     agent.abort();
     let _ = agent.await;
 }

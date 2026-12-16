@@ -1,6 +1,9 @@
 //! Presence: máy có kết nối WebSocket đang mở là online; quá 90 giây không
 //! có heartbeat thì đánh dấu offline và đóng kết nối.
 //!
+//! Trong phiên, lệnh trong hàng đợi (`commands`) được gửi xuống ngay khi máy
+//! online và mỗi khi admin tạo lệnh mới ([`Registry::kick`]).
+//!
 //! Logic phiên được tách khỏi WebSocket ([`Transport`]) và DB ([`StateStore`])
 //! để test được bằng bản giả với thời gian giả (`tokio::time::pause`).
 
@@ -11,10 +14,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use fm_proto::{
-    AgentFrame, AgentMessage, Heartbeat, HeartbeatInterval, Hello, Inventory, InventoryHash,
-    PROTO_VERSION, ServerFrame, ServerMessage, Welcome,
+    AgentFrame, AgentMessage, CmdAck, CmdResult, Command, Heartbeat, HeartbeatInterval, Hello,
+    Inventory, InventoryHash, PROTO_VERSION, ServerFrame, ServerMessage, Welcome,
 };
-use tokio::sync::oneshot;
+use tokio::sync::{Notify, oneshot};
 use tokio::time::{Instant, sleep_until, timeout};
 
 /// Quá thời gian này không có heartbeat thì máy bị coi là offline.
@@ -59,7 +62,31 @@ pub trait StateStore: Send + Sync {
         machine_id: i64,
         inv: &Inventory,
     ) -> impl Future<Output = anyhow::Result<()>> + Send;
+    /// Lệnh cần gửi xuống máy (xem [`crate::commands::deliverable`]).
+    fn deliverable(
+        &self,
+        machine_id: i64,
+        which: Deliver,
+    ) -> impl Future<Output = anyhow::Result<Vec<Command>>> + Send;
+    /// Lệnh đã được ghi xuống kết nối.
+    fn command_sent(
+        &self,
+        machine_id: i64,
+        cmd: &Command,
+    ) -> impl Future<Output = anyhow::Result<()>> + Send;
+    fn command_ack(
+        &self,
+        machine_id: i64,
+        ack: &CmdAck,
+    ) -> impl Future<Output = anyhow::Result<()>> + Send;
+    fn command_result(
+        &self,
+        machine_id: i64,
+        result: &CmdResult,
+    ) -> impl Future<Output = anyhow::Result<()>> + Send;
 }
+
+pub use crate::commands::Deliver;
 
 #[derive(Debug, Clone, Copy)]
 pub struct PresenceConfig {
@@ -78,8 +105,17 @@ impl Default for PresenceConfig {
     }
 }
 
-/// machine_id → (số hiệu kết nối, kênh báo kết nối đó đóng lại).
-type Connections = HashMap<i64, (u64, oneshot::Sender<()>)>;
+/// Kết nối đang mở của một máy.
+#[derive(Debug)]
+struct Conn {
+    id: u64,
+    /// Báo kết nối này đóng lại.
+    close: oneshot::Sender<()>,
+    /// Báo phiên có lệnh mới trong hàng đợi.
+    kick: Arc<Notify>,
+}
+
+type Connections = HashMap<i64, Conn>;
 
 /// Các kết nối đang mở, mỗi máy tối đa một. Kết nối mới đẩy kết nối cũ ra.
 #[derive(Debug, Clone, Default)]
@@ -94,20 +130,26 @@ impl Registry {
     }
 
     /// Ghi nhận kết nối mới; báo kết nối cũ (nếu có) đóng lại.
-    fn register(&self, machine_id: i64) -> (u64, oneshot::Receiver<()>) {
-        let conn = self.next_conn.fetch_add(1, Ordering::Relaxed);
-        let (tx, rx) = oneshot::channel();
-        if let Some((_, old)) = self.lock().insert(machine_id, (conn, tx)) {
-            let _ = old.send(());
+    fn register(&self, machine_id: i64) -> (u64, oneshot::Receiver<()>, Arc<Notify>) {
+        let id = self.next_conn.fetch_add(1, Ordering::Relaxed);
+        let (close, rx) = oneshot::channel();
+        let kick = Arc::new(Notify::new());
+        let conn = Conn {
+            id,
+            close,
+            kick: kick.clone(),
+        };
+        if let Some(old) = self.lock().insert(machine_id, conn) {
+            let _ = old.close.send(());
         }
-        (conn, rx)
+        (id, rx, kick)
     }
 
     /// Bỏ kết nối `conn`; trả `true` nếu nó vẫn là kết nối hiện tại của máy.
     fn unregister(&self, machine_id: i64, conn: u64) -> bool {
         let mut map = self.lock();
         match map.get(&machine_id) {
-            Some((current, _)) if *current == conn => {
+            Some(current) if current.id == conn => {
                 map.remove(&machine_id);
                 true
             }
@@ -124,8 +166,16 @@ impl Registry {
     pub fn disconnect(&self, machine_id: i64) {
         if let Some(entry) = self.lock().get_mut(&machine_id) {
             let (spare, _) = oneshot::channel();
-            let tx = std::mem::replace(&mut entry.1, spare);
+            let tx = std::mem::replace(&mut entry.close, spare);
             let _ = tx.send(());
+        }
+    }
+
+    /// Báo phiên của máy (nếu đang online) rằng có lệnh mới cần gửi. Máy
+    /// offline thì không làm gì: lệnh được gửi khi máy kết nối lại.
+    pub fn kick(&self, machine_id: i64) {
+        if let Some(entry) = self.lock().get(&machine_id) {
+            entry.kick.notify_one();
         }
     }
 }
@@ -188,7 +238,7 @@ pub async fn run_session<T: Transport, S: StateStore>(
     }
 
     // 3. Online.
-    let (conn, mut replaced) = registry.register(machine_id);
+    let (conn, mut replaced, kick) = registry.register(machine_id);
     if let Err(err) = store.online(machine_id, &hello).await {
         tracing::error!(machine_id, error = %err, "cannot mark machine online");
         let end = SessionEnd::Internal(err.to_string());
@@ -201,11 +251,21 @@ pub async fn run_session<T: Transport, S: StateStore>(
         "machine online"
     );
 
-    // 4. Nhận heartbeat cho tới khi hết hạn, bị thay thế hoặc ngắt.
+    // 4. Gửi mọi lệnh còn chờ (kể cả lệnh tạo lúc máy offline).
+    if let Err(end) = deliver(machine_id, &mut transport, store, Deliver::All).await {
+        return finish(machine_id, conn, transport, store, registry, end).await;
+    }
+
+    // 5. Nhận heartbeat cho tới khi hết hạn, bị thay thế hoặc ngắt.
     let mut deadline = Instant::now() + cfg.timeout;
     let end = loop {
         tokio::select! {
             _ = &mut replaced => break SessionEnd::Replaced,
+            () = kick.notified() => {
+                if let Err(end) = deliver(machine_id, &mut transport, store, Deliver::New).await {
+                    break end;
+                }
+            }
             () = sleep_until(deadline) => break SessionEnd::TimedOut,
             frame = transport.recv() => {
                 let msg = match frame {
@@ -239,15 +299,49 @@ pub async fn run_session<T: Transport, S: StateStore>(
                             "inventory saved"
                         );
                     }
-                    // Kết quả lệnh làm ở giai đoạn 2.
-                    other => {
-                        tracing::debug!(machine_id, kind = message_name(&other), "ignored message");
+                    AgentMessage::CmdAck(ack) => {
+                        if let Err(err) = store.command_ack(machine_id, &ack).await {
+                            tracing::error!(machine_id, error = %err, "cannot save cmd_ack");
+                            break SessionEnd::Internal(err.to_string());
+                        }
+                    }
+                    AgentMessage::CmdResult(result) => {
+                        if let Err(err) = store.command_result(machine_id, &result).await {
+                            tracing::error!(machine_id, error = %err, "cannot save cmd_result");
+                            break SessionEnd::Internal(err.to_string());
+                        }
                     }
                 }
             }
         }
     };
     finish(machine_id, conn, transport, store, registry, end).await
+}
+
+/// Gửi các lệnh trong hàng đợi xuống agent; lệnh chỉ thành `sent` sau khi đã
+/// ghi được xuống kết nối.
+async fn deliver<T: Transport, S: StateStore>(
+    machine_id: i64,
+    transport: &mut T,
+    store: &S,
+    which: Deliver,
+) -> Result<(), SessionEnd> {
+    let cmds = store.deliverable(machine_id, which).await.map_err(|err| {
+        tracing::error!(machine_id, error = %err, "cannot read command queue");
+        SessionEnd::Internal(err.to_string())
+    })?;
+    for cmd in cmds {
+        let frame = ServerFrame::new(ServerMessage::Command(cmd.clone()));
+        if transport.send(&frame).await.is_err() {
+            return Err(SessionEnd::Closed);
+        }
+        store.command_sent(machine_id, &cmd).await.map_err(|err| {
+            tracing::error!(machine_id, error = %err, "cannot mark command sent");
+            SessionEnd::Internal(err.to_string())
+        })?;
+        tracing::info!(machine_id, cmd_id = %cmd.cmd_id, "command sent");
+    }
+    Ok(())
 }
 
 fn check_frame(frame: AgentFrame) -> Result<AgentMessage, SessionEnd> {

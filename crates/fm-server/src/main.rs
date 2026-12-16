@@ -14,7 +14,7 @@ use fm_server::config::Config;
 use fm_server::gateway::{self, AppState};
 use fm_server::pki::{Ca, WEB_CA_CERT_FILE};
 use fm_server::web::{self, WebState};
-use fm_server::{auth, db, enroll, unix_now};
+use fm_server::{auth, commands, db, enroll, unix_now};
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
 
@@ -85,7 +85,9 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         .with_context(|| format!("bind {}", config.web_listen))?;
     tracing::info!(addr = %config.web_listen, "web UI listening");
 
+    let expiry_pool = state.pool.clone();
     tokio::select! {
+        () = commands::run_expiry(expiry_pool) => Ok(()),
         res = gateway::serve(agent_listener, tls, gateway::router(state)) => res,
         res = web::serve(web_listener, Some(web_tls), web::router(web_state)) => res,
         res = shutdown_signal() => {

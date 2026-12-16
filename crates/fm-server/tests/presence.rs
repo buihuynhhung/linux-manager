@@ -9,12 +9,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use fm_proto::{
-    AgentFrame, AgentMessage, CmdAck, CpuPct, Hardware, Heartbeat, Hello, Hostname, Inventory,
-    InventoryHash, OsInfo, PROTO_VERSION, ServerFrame, ServerMessage, Uuid,
+    Action, AgentFrame, AgentMessage, CmdAck, CmdResult, Command, CpuPct, Hardware, Heartbeat,
+    Hello, Hostname, Inventory, InventoryHash, LogText, OsInfo, PROTO_VERSION, ResultStatus,
+    ServerFrame, ServerMessage, Uuid,
 };
 use fm_server::presence::{
-    PRESENCE_TIMEOUT, PresenceConfig, Registry, SessionEnd, StateStore, Transport, run_session,
-    version_supported,
+    Deliver, PRESENCE_TIMEOUT, PresenceConfig, Registry, SessionEnd, StateStore, Transport,
+    run_session, version_supported,
 };
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -28,10 +29,20 @@ enum Event {
     Inventory(i64),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Status {
+    Pending,
+    Sent,
+    Running,
+    Finished(ResultStatus),
+}
+
 #[derive(Default)]
 struct FakeStore {
     events: Mutex<Vec<Event>>,
     stored_hash: Mutex<Option<InventoryHash>>,
+    /// Hàng đợi lệnh giả (một máy).
+    commands: Mutex<Vec<(Command, Status)>>,
 }
 
 impl FakeStore {
@@ -41,6 +52,27 @@ impl FakeStore {
 
     fn push(&self, e: Event) {
         self.events.lock().unwrap().push(e);
+    }
+
+    fn queue(&self, cmd: &Command) {
+        self.commands
+            .lock()
+            .unwrap()
+            .push((cmd.clone(), Status::Pending));
+    }
+
+    fn status(&self, id: Uuid) -> Status {
+        let cmds = self.commands.lock().unwrap();
+        cmds.iter().find(|(c, _)| c.cmd_id == id).unwrap().1
+    }
+
+    fn set(&self, id: Uuid, from: &[Status], to: Status) {
+        let mut cmds = self.commands.lock().unwrap();
+        if let Some(entry) = cmds.iter_mut().find(|(c, _)| c.cmd_id == id)
+            && from.contains(&entry.1)
+        {
+            entry.1 = to;
+        }
     }
 }
 
@@ -63,6 +95,38 @@ impl StateStore for FakeStore {
     async fn inventory(&self, machine_id: i64, inv: &Inventory) -> anyhow::Result<()> {
         *self.stored_hash.lock().unwrap() = Some(inv.hash);
         self.push(Event::Inventory(machine_id));
+        Ok(())
+    }
+    async fn deliverable(&self, _machine_id: i64, which: Deliver) -> anyhow::Result<Vec<Command>> {
+        let wanted: &[Status] = match which {
+            Deliver::New => &[Status::Pending],
+            Deliver::All => &[Status::Pending, Status::Sent, Status::Running],
+        };
+        let cmds = self.commands.lock().unwrap();
+        Ok(cmds
+            .iter()
+            .filter(|(_, s)| wanted.contains(s))
+            .map(|(c, _)| c.clone())
+            .collect())
+    }
+    async fn command_sent(&self, _machine_id: i64, cmd: &Command) -> anyhow::Result<()> {
+        self.set(cmd.cmd_id, &[Status::Pending], Status::Sent);
+        Ok(())
+    }
+    async fn command_ack(&self, _machine_id: i64, ack: &CmdAck) -> anyhow::Result<()> {
+        self.set(
+            ack.cmd_id,
+            &[Status::Pending, Status::Sent],
+            Status::Running,
+        );
+        Ok(())
+    }
+    async fn command_result(&self, _machine_id: i64, r: &CmdResult) -> anyhow::Result<()> {
+        self.set(
+            r.cmd_id,
+            &[Status::Pending, Status::Sent, Status::Running],
+            Status::Finished(r.status),
+        );
         Ok(())
     }
 }
@@ -463,4 +527,131 @@ async fn inventory_is_saved_but_does_not_count_as_heartbeat() {
         store.events(),
         [Event::Online(1), Event::Inventory(1), Event::Offline(1)]
     );
+}
+
+fn refresh_cmd(n: u128) -> Command {
+    Command {
+        cmd_id: Uuid::from_u128(n),
+        expires_at: i64::MAX,
+        action: Action::Refresh,
+    }
+}
+
+/// Lệnh tiếp theo server gửi xuống.
+async fn next_command(agent: &mut Agent) -> Command {
+    let frame = agent.rx.recv().await.unwrap();
+    match frame.msg {
+        ServerMessage::Command(c) => c,
+        other => panic!("expected command, got {other:?}"),
+    }
+}
+
+/// Nhường CPU cho tới khi lệnh `id` đạt trạng thái `want`.
+async fn wait_status(store: &FakeStore, id: Uuid, want: Status) {
+    for _ in 0..1000 {
+        if store.status(id) == want {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+    panic!("command {id} is {:?}, expected {want:?}", store.status(id));
+}
+
+#[tokio::test(start_paused = true)]
+async fn command_queued_while_offline_is_sent_when_the_machine_connects() {
+    let store = Arc::new(FakeStore::default());
+    let registry = Registry::default();
+    let cmd = refresh_cmd(1);
+    store.queue(&cmd);
+    // Máy offline: kick không làm gì, lệnh nằm chờ.
+    registry.kick(1);
+    assert_eq!(store.status(cmd.cmd_id), Status::Pending);
+
+    let mut agent = connect(1, &store, &registry);
+    agent.hello().await;
+    assert_eq!(next_command(&mut agent).await, cmd);
+    wait_status(&store, cmd.cmd_id, Status::Sent).await;
+
+    agent.send(AgentMessage::CmdAck(CmdAck { cmd_id: cmd.cmd_id }));
+    wait_status(&store, cmd.cmd_id, Status::Running).await;
+    agent.send(AgentMessage::CmdResult(CmdResult {
+        cmd_id: cmd.cmd_id,
+        status: ResultStatus::Done,
+        exit_code: Some(0),
+        log: LogText::new("ok".into()).unwrap(),
+    }));
+    wait_status(&store, cmd.cmd_id, Status::Finished(ResultStatus::Done)).await;
+    agent.hang_up();
+    agent.end().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn command_created_while_online_is_sent_immediately() {
+    let store = Arc::new(FakeStore::default());
+    let registry = Registry::default();
+    let mut agent = connect(1, &store, &registry);
+    agent.hello().await;
+
+    let cmd = refresh_cmd(2);
+    store.queue(&cmd);
+    registry.kick(1);
+    assert_eq!(next_command(&mut agent).await, cmd);
+    wait_status(&store, cmd.cmd_id, Status::Sent).await;
+
+    // Kick lần nữa không gửi lại lệnh đã gửi trong cùng phiên.
+    let second = refresh_cmd(3);
+    store.queue(&second);
+    registry.kick(1);
+    assert_eq!(next_command(&mut agent).await, second);
+    agent.hang_up();
+    agent.end().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn unfinished_commands_are_resent_after_reconnect() {
+    let store = Arc::new(FakeStore::default());
+    let registry = Registry::default();
+    let sent_only = refresh_cmd(4);
+    let acked = refresh_cmd(5);
+    let finished = refresh_cmd(6);
+    for c in [&sent_only, &acked, &finished] {
+        store.queue(c);
+    }
+
+    let mut agent = connect(1, &store, &registry);
+    agent.hello().await;
+    for _ in 0..3 {
+        next_command(&mut agent).await;
+    }
+    agent.send(AgentMessage::CmdAck(CmdAck {
+        cmd_id: acked.cmd_id,
+    }));
+    agent.send(AgentMessage::CmdResult(CmdResult {
+        cmd_id: finished.cmd_id,
+        status: ResultStatus::Failed,
+        exit_code: Some(1),
+        log: LogText::new(String::new()).unwrap(),
+    }));
+    wait_status(
+        &store,
+        finished.cmd_id,
+        Status::Finished(ResultStatus::Failed),
+    )
+    .await;
+    wait_status(&store, acked.cmd_id, Status::Running).await;
+    // Mất kết nối trước khi có kết quả của hai lệnh đầu.
+    agent.hang_up();
+    agent.end().await;
+
+    let mut agent = connect(1, &store, &registry);
+    agent.hello().await;
+    assert_eq!(next_command(&mut agent).await, sent_only);
+    assert_eq!(next_command(&mut agent).await, acked);
+    for _ in 0..100 {
+        tokio::task::yield_now().await;
+    }
+    // Lệnh đã có kết quả không bao giờ được gửi lại.
+    assert!(agent.rx.try_recv().is_err());
+    agent.hang_up();
+    agent.end().await;
 }
