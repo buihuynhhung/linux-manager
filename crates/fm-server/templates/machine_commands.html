@@ -11,7 +11,8 @@
     <td>{{ c.action }}</td>
     <td>{{ c.user }}</td>
     <td><span class="badge {{ c.status_class }}">{{ c.status }}</span></td>
-    <td><a href="/history/{{ c.id }}">chi tiết</a></td>
+    <td class="row-actions"><a href="/history/{{ c.id }}">chi tiết</a>{% if is_admin && c.cancellable %}
+      <form method="post" action="/history/{{ c.id }}/cancel" class="inline-action"><input type="hidden" name="next" value="machine"><button type="submit" class="link-danger">Hủy</button></form>{% endif %}</td>
   </tr>
   {% endfor %}
   </tbody>

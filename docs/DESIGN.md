@@ -105,6 +105,7 @@ Các thành phần bên trong:
   - Máy vừa nối (sau `welcome`): gửi mọi lệnh `pending` và `sent` còn hạn, và mọi lệnh `running` (kể cả đã quá hạn, để lấy kết quả của lệnh đã chạy). Agent không chạy lặp nhờ `done.log`. Trong phiên, lệnh mới chỉ gửi lệnh `pending`.
   - Lệnh `pending`/`sent` tới hạn chót thì thành `expired` (quét mỗi 30 giây, và kiểm tra lại ngay trước khi gửi); lượt quét phát sự kiện SSE `machine` cho máy có lệnh vừa hết hạn để trang tự cập nhật. Lệnh `running` không bị hết hạn; chờ `cmd_result`.
   - `cmd_ack`/`cmd_result` chỉ cập nhật lệnh của chính máy gửi và chưa có kết quả; tin lặp hoặc lạ bị bỏ qua (ghi log).
+  - **Hủy lệnh** (bước B): admin hủy được lệnh còn `pending` (chưa gửi, thường vì máy offline) ở thẻ Lệnh gần đây, `/history` và `/history/{cmd_id}` (POST `/history/{cmd_id}/cancel`, không cần xác nhận vì hủy không tác động máy). `pending` → `cancelled` cùng `command.cancel` trong một transaction; lệnh đã `sent` trở đi trả 409. Lệnh `cancelled` không bao giờ được gửi và không bị lượt quét hết hạn đụng tới. Nếu admin hủy đúng lúc lệnh vừa ghi xuống kết nối (trước khi kịp `sent`), agent vẫn chạy nó: `cmd_ack`/`cmd_result` được nhận cả với lệnh `cancelled` để trạng thái theo sự thật.
 - **API cho web**: REST JSON để lấy danh sách máy, chi tiết máy, tạo lệnh và xem lịch sử. Dùng Server-Sent Events để đẩy thay đổi lên trình duyệt ngay, không phải tải lại trang.
 - **Web UI**: HTML render phía server, thêm htmx cho phần tương tác. Toàn bộ được nhúng vào binary bằng `rust-embed`, không cần Node khi build hay chạy. htmx là bản 2.0.11 (`static/htmx.min.js`, SHA-256 `d6fdc75f204e6bdefa99b69bf1e6d4ac69b8a364f77929f45c13476b4000f717`), tải từ unpkg; cập nhật online/offline dùng `EventSource` trong `static/app.js` (vài chục dòng), không dùng extension SSE của htmx. Giao diện theo chế độ sáng/tối của hệ điều hành (`prefers-color-scheme`, chỉ CSS); menu đánh dấu trang hiện tại và chỉ hiện mục Người dùng cho `admin`; bảng rộng cuộn ngang trên màn hình hẹp.
 - **SSE** (`GET /events`): mỗi khi một máy đổi online/offline hoặc có inventory mới, server gửi sự kiện `machine` mang `machine_id`; trang tải lại đúng dòng (hoặc ô trạng thái) đó bằng htmx. Heartbeat không phát sự kiện. Trình duyệt tụt lại quá xa thì nhận `reload`. Luồng tự đóng khi session hết hạn. Cổng 443 hỗ trợ HTTP/2 để nhiều tab mở SSE không hết giới hạn kết nối của HTTP/1.1.
@@ -173,7 +174,7 @@ Các quy tắc:
 
 ## Lược đồ dữ liệu SQLite
 
-Toàn bộ dữ liệu nằm trong một file `fm.db` có 9 bảng, chạy ở chế độ WAL để đọc và ghi cùng lúc mà không khóa nhau. Heartbeat chỉ cập nhật trạng thái mới nhất, không lưu lịch sử, nên với 50 máy file cũng chỉ vài chục MB.
+Toàn bộ dữ liệu nằm trong một file `fm.db` có 10 bảng, chạy ở chế độ WAL để đọc và ghi cùng lúc mà không khóa nhau. Heartbeat chỉ cập nhật trạng thái mới nhất, không lưu lịch sử, nên với 50 máy file cũng chỉ vài chục MB.
 
 | Bảng | Cột chính | Ghi chú |
 | --- | --- | --- |
@@ -181,7 +182,8 @@ Toàn bộ dữ liệu nằm trong một file `fm.db` có 9 bảng, chạy ở c
 | `machine_state` | `machine_id`, `cpu_pct`, `mem_used`, `mem_total`, `disk_json`, `uptime`, `ips_json`, `logged_users_json`, `updated_at` | Ghi đè sau mỗi heartbeat; `ips_json` và `logged_users_json` là mảng JSON vì một máy có nhiều IP và nhiều người đăng nhập |
 | `inventory` | `machine_id`, `hash`, `hw_json`, `os_json`, `net_json`, `updates_count`, `security_updates`, `reboot_required`, `collected_at` | Ghi đè khi hash thay đổi; `net_json` là mảng card mạng (tên, MAC, IP); `collected_at` là lúc server nhận |
 | `packages` | `machine_id`, `name`, `version`, `source` (deb/snap) | Thay cả bộ khi inventory đổi; có index theo `name` để tìm máy nào cài gì |
-| `commands` | `id`, `machine_id`, `action`, `params_json`, `status`, `created_by`, `created_at`, `expires_at`, `finished_at`, `exit_code`, `log` | `id` là `cmd_id` (UUID dạng chuỗi). `status`: pending (đã ghi, chưa gửi) → sent (đã ghi xuống WebSocket) → running (agent gửi `cmd_ack`) → done / failed / expired. `params_json` NULL với `refresh`; `created_by` NULL khi lệnh do hệ thống tạo |
+| `pending_updates` | `machine_id`, `name`, `version`, `security` | Bản cập nhật đang chờ (bước B); thay cả bộ cùng transaction với `packages` |
+| `commands` | `id`, `machine_id`, `action`, `params_json`, `status`, `created_by`, `created_at`, `expires_at`, `finished_at`, `exit_code`, `log` | `id` là `cmd_id` (UUID dạng chuỗi). `status`: pending (đã ghi, chưa gửi) → sent (đã ghi xuống WebSocket) → running (agent gửi `cmd_ack`) → done / failed / expired; admin hủy lệnh còn pending thì thành cancelled. `params_json` NULL với `refresh`; `created_by` NULL khi lệnh do hệ thống tạo |
 | `users` | `id`, `username`, `password_hash`, `totp_secret`, `totp_last_step`, `role`, `created_at` | `role`: admin hoặc viewer. `username` không phân biệt hoa thường. `totp_secret` NULL nghĩa là chưa thiết lập: lần đăng nhập tới buộc đổi mật khẩu và quét mã. `totp_last_step` là bước 30 giây của mã đã dùng gần nhất, để mỗi mã chỉ dùng một lần |
 | `sessions` | `token_hash`, `user_id`, `stage`, `setup_secret`, `failed_attempts`, `created_at`, `expires_at` | Chỉ lưu SHA-256 của token trong cookie. `stage`: `totp` (đã qua mật khẩu, chờ mã), `setup` (chờ thiết lập lần đầu), `full` (đã đăng nhập). Session chờ hết hạn sau 10 phút, session đầy đủ sau 8 giờ |
 | `audit_log` | `id`, `ts`, `user_id`, `action`, `target`, `detail` | Chỉ thêm, không sửa, không xóa (trigger chặn `UPDATE`/`DELETE`); `user_id` NULL khi thao tác đến từ CLI trên server hoặc từ hệ thống |
@@ -204,7 +206,7 @@ Một số truy vấn cần nhanh, được hỗ trợ bằng index:
 - **Hash**: SHA-256 (64 ký tự hex) của JSON mọi trường trừ chính hash, sau khi sắp xếp mọi danh sách, nên thứ tự đọc không làm đổi hash.
 - **Đồng bộ khi kết nối**: `hello` mang hash của bản mới nhất agent có. Server so với hash đang lưu: khác, hoặc `hello` không có hash, thì `welcome` đặt `want_inventory = true` và agent gửi ngay khi có (kể cả khi thu xong sau đó). Nhờ vậy agent khởi động lại hoặc DB khôi phục từ backup không làm server giữ inventory cũ.
 - **Trong phiên**: mỗi lần thu được bản có hash khác bản server đang có thì agent gửi.
-- **Lưu ở server**: ghi đè dòng `inventory` và thay cả bộ `packages` của máy trong một transaction. Danh sách bản cập nhật chỉ lưu số lượng (`updates_count`, `security_updates`).
+- **Lưu ở server**: ghi đè dòng `inventory` và thay cả bộ `packages` và `pending_updates` của máy trong một transaction. `inventory` giữ thêm số lượng (`updates_count`, `security_updates`) cho danh sách máy. Trang chi tiết máy có thẻ **Bản cập nhật đang chờ** (tên gói, phiên bản mới, bảo mật hay thường; bản vá bảo mật trước, tối đa 500 dòng; thu gọn khi quá 20 gói). Migration của bước B làm hỏng hash inventory đang lưu, nên khi server khởi động lại mọi agent được xin gửi lại inventory đầy đủ.
 
 **Cập nhật** (`update`):
 
@@ -273,7 +275,7 @@ Chi tiết:
   - Đổi mật khẩu thì mọi session khác của tài khoản bị hủy. Đăng xuất xóa session trong DB.
   - Chống CSRF: ngoài `SameSite=Strict`, yêu cầu POST có header `Origin` khác `Host` bị từ chối (403).
   - Header: `Content-Security-Policy` chỉ cho script, style từ chính server (không script inline), `frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin` (không dùng `no-referrer`, vì khi đó trình duyệt gửi form với `Origin: null` và bị kiểm tra Origin chặn), trang HTML `Cache-Control: no-store`.
-  - Audit: `login`, `login.fail` (kèm bước và IP), `logout`, `user.setup`, `user.create`, `command.create` (kèm `cmd_id`, action, tham số, hạn chót), `command.bulk` (lô lệnh hàng loạt), `machine.tags` (tag cũ và mới), `machine.revoke`, `enroll_token.create`, `user.role`, `user.reset`.
+  - Audit: `login`, `login.fail` (kèm bước và IP), `logout`, `user.setup`, `user.create`, `command.create` (kèm `cmd_id`, action, tham số, hạn chót), `command.bulk` (lô lệnh hàng loạt), `machine.tags` (tag cũ và mới), `machine.revoke`, `enroll_token.create`, `command.cancel`, `user.role`, `user.reset`.
 - Hai vai trò: `viewer` chỉ được xem, `admin` được ra lệnh.
 - Lệnh `reboot`, `shutdown`, và mọi thao tác hàng loạt đều phải xác nhận lần hai.
 - Mọi thao tác ghi vào `audit_log`, gồm ai, lúc nào, trên máy nào và tham số gì.

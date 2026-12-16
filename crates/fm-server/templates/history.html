@@ -18,7 +18,8 @@
     <td><span class="badge {{ c.status_class }}">{{ c.status }}</span></td>
     <td>{% if let Some(t) = c.finished_at %}<time datetime="{{ t.iso }}">{{ t.text }}</time>{% else %}<span class="muted">—</span>{% endif %}</td>
     <td>{% if let Some(code) = c.exit_code %}{{ code }}{% else %}<span class="muted">—</span>{% endif %}</td>
-    <td><a href="/history/{{ c.id }}">log</a></td>
+    <td class="row-actions"><a href="/history/{{ c.id }}">log</a>{% if user.admin && c.cancellable %}
+      <form method="post" action="/history/{{ c.id }}/cancel" class="inline-action"><button type="submit" class="link-danger">Hủy</button></form>{% endif %}</td>
   </tr>
   {% endfor %}
   </tbody>

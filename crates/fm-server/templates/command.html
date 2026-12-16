@@ -14,6 +14,12 @@
     {% if !message.is_empty() %}<dt>Lời nhắn</dt><dd class="pre">{{ message }}</dd>{% endif %}
     <dt>Mã lệnh</dt><dd><code>{{ cmd.id }}</code></dd>
   </dl>
+  {% if user.admin && cmd.cancellable %}
+  <form method="post" action="/history/{{ cmd.id }}/cancel" class="revoke">
+    <button type="submit" class="danger-outline">Hủy lệnh</button>
+    <span class="muted small">Lệnh chưa được gửi xuống máy (máy đang offline); hủy thì không bao giờ chạy.</span>
+  </form>
+  {% endif %}
 </section>
 <section class="card">
   <h2>Log</h2>

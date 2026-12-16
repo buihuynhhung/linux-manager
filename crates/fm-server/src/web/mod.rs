@@ -131,6 +131,7 @@ pub fn router(state: WebState) -> Router {
         )
         .route("/history", get(commands::history))
         .route("/history/{cmd_id}", get(commands::command_detail))
+        .route("/history/{cmd_id}/cancel", post(commands::cancel))
         .route("/audit", get(commands::audit))
         .route("/users", get(users::list).post(users::create))
         .route("/users/{id}/role", post(users::set_role))

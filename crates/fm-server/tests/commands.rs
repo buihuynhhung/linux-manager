@@ -272,3 +272,142 @@ async fn a_machine_cannot_touch_another_machines_commands() {
             .is_empty()
     );
 }
+
+#[tokio::test]
+async fn only_pending_commands_can_be_cancelled_and_are_never_sent() {
+    use fm_server::commands::CancelOutcome;
+    let (pool, m1, _) = setup().await;
+    let reg = Registry::default();
+    let id = commands::create(&pool, &reg, m1, &reboot(), Actor::System, NOW)
+        .await
+        .unwrap();
+    let (outcome, machine) = commands::cancel(&pool, id, Actor::System, NOW + 5)
+        .await
+        .unwrap();
+    assert_eq!((outcome, machine), (CancelOutcome::Cancelled, Some(m1)));
+    assert_eq!(status(&pool, id).await, "cancelled");
+    let audit =
+        sqlx::query_scalar!("SELECT COUNT(*) FROM audit_log WHERE action = 'command.cancel'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(audit, 1);
+    // Không bao giờ được gửi, không bị lượt quét hết hạn đổi trạng thái.
+    let all = commands::deliverable(&pool, m1, NOW + 10, Deliver::All)
+        .await
+        .unwrap();
+    assert!(all.is_empty());
+    assert!(
+        commands::expire_due(&pool, NOW + 3600)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(status(&pool, id).await, "cancelled");
+    // Hủy lần nữa: không còn pending.
+    let (outcome, _) = commands::cancel(&pool, id, Actor::System, NOW + 20)
+        .await
+        .unwrap();
+    assert_eq!(outcome, CancelOutcome::NotPending);
+
+    // Đã gửi thì không hủy được.
+    let sent = commands::create(&pool, &reg, m1, &update(), Actor::System, NOW)
+        .await
+        .unwrap();
+    commands::mark_sent(&pool, m1, sent).await.unwrap();
+    let (outcome, _) = commands::cancel(&pool, sent, Actor::System, NOW)
+        .await
+        .unwrap();
+    assert_eq!(outcome, CancelOutcome::NotPending);
+    assert_eq!(status(&pool, sent).await, "sent");
+
+    let (outcome, machine) = commands::cancel(&pool, Uuid::from_u128(42), Actor::System, NOW)
+        .await
+        .unwrap();
+    assert_eq!((outcome, machine), (CancelOutcome::NotFound, None));
+}
+
+#[tokio::test]
+async fn a_cancel_that_loses_the_race_with_delivery_follows_the_agent() {
+    // Admin hủy đúng lúc lệnh vừa ghi xuống kết nối (chưa kịp `sent`): agent
+    // vẫn chạy, nên ack và kết quả của agent thắng.
+    let (pool, m1, _) = setup().await;
+    let reg = Registry::default();
+    let id = commands::create(&pool, &reg, m1, &update(), Actor::System, NOW)
+        .await
+        .unwrap();
+    commands::cancel(&pool, id, Actor::System, NOW + 1)
+        .await
+        .unwrap();
+    commands::mark_sent(&pool, m1, id).await.unwrap();
+    assert_eq!(status(&pool, id).await, "cancelled");
+    assert!(
+        commands::ack(&pool, m1, &CmdAck { cmd_id: id })
+            .await
+            .unwrap()
+    );
+    assert_eq!(status(&pool, id).await, "running");
+    assert!(
+        commands::finish(&pool, m1, &result(id, ResultStatus::Done), NOW + 60)
+            .await
+            .unwrap()
+    );
+    assert_eq!(status(&pool, id).await, "done");
+}
+
+#[tokio::test]
+async fn cancelled_migration_keeps_existing_commands() {
+    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+    use std::str::FromStr;
+    let opts = SqliteConnectOptions::from_str("sqlite::memory:")
+        .unwrap()
+        .foreign_keys(true);
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(opts)
+        .await
+        .unwrap();
+    let full = sqlx::migrate!("./migrations");
+    let mut before = sqlx::migrate!("./migrations");
+    before.migrations = full
+        .migrations
+        .iter()
+        .filter(|m| m.version < 20261217000001)
+        .cloned()
+        .collect::<Vec<_>>()
+        .into();
+    before.run(&pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO machines (hostname, cert_fingerprint, enrolled_at) VALUES ('a', 'x', 1);
+         INSERT INTO commands (id, machine_id, action, status, created_at, expires_at, log)
+         VALUES ('c1', 1, 'update', 'done', 5, 6, 'ok');",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO inventory (machine_id, hash, hw_json, os_json, net_json, updates_count,
+                                security_updates, reboot_required, collected_at)
+         VALUES (1, 'aa', '{}', '{}', '[]', 2, 1, 0, 5)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    full.run(&pool).await.unwrap();
+    // Hash bị làm hỏng để agent gửi lại inventory (kèm danh sách bản cập nhật).
+    let hash: (String,) = sqlx::query_as("SELECT hash FROM inventory")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(hash.0.parse::<fm_proto::InventoryHash>().is_err());
+    let row: (String, String, Option<String>) =
+        sqlx::query_as("SELECT id, status, log FROM commands")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(row, ("c1".into(), "done".into(), Some("ok".into())));
+    sqlx::query("UPDATE commands SET status = 'cancelled'")
+        .execute(&pool)
+        .await
+        .unwrap();
+}

@@ -99,6 +99,23 @@
   {{ recent|safe }}
 </section>
 
+{% if let Some(inv) = inv %}{% if inv.updates > 0 %}
+<section class="card">
+  <details{% if inv.updates <= 20 %} open{% endif %}>
+    <summary><h2 class="inline-h">Bản cập nhật đang chờ <span class="muted small">{{ inv.updates }} gói{% if inv.security > 0 %} · {{ inv.security }} bản vá bảo mật{% endif %}</span></h2></summary>
+    {% if updates.is_empty() %}<p class="muted small">Chưa có danh sách chi tiết; sẽ có khi agent gửi inventory lần tới (khi nối lại sau lúc nâng cấp server).</p>{% else %}
+    <table class="list compact">
+      <thead><tr><th>Gói</th><th>Phiên bản mới</th><th>Loại</th></tr></thead>
+      <tbody>
+      {% for u in updates %}<tr><td>{{ u.name }}</td><td>{{ u.version }}</td><td>{% if u.security %}<span class="badge warn">bảo mật</span>{% else %}<span class="muted">thường</span>{% endif %}</td></tr>{% endfor %}
+      </tbody>
+    </table>
+    {% if inv.updates > updates.len() as i64 %}<p class="muted small">Chỉ hiện {{ updates.len() }} gói đầu.</p>{% endif %}
+    {% endif %}
+  </details>
+</section>
+{% endif %}{% endif %}
+
 <section class="card">
   <h2>Mạng</h2>
   {% if let Some(inv) = inv %}
