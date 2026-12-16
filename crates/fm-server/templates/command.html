@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}Lệnh · Fleet manager{% endblock %}
+{% block content %}
+<p><a href="/history">← Lịch sử</a></p>
+<h1>{{ cmd.action }} <span class="badge {{ cmd.status_class }}">{{ cmd.status }}</span></h1>
+<section class="card">
+  <dl>
+    <dt>Máy</dt><dd><a href="/machines/{{ cmd.machine_id }}">{{ cmd.hostname }}</a></dd>
+    <dt>Người tạo</dt><dd>{{ cmd.user }}</dd>
+    <dt>Lúc tạo</dt><dd>{% if let Some(t) = cmd.created_at %}<time datetime="{{ t.iso }}">{{ t.text }}</time>{% endif %}</dd>
+    <dt>Hạn chót</dt><dd>{% if let Some(t) = cmd.expires_at %}<time datetime="{{ t.iso }}">{{ t.text }}</time>{% endif %}</dd>
+    <dt>Xong lúc</dt><dd>{% if let Some(t) = cmd.finished_at %}<time datetime="{{ t.iso }}">{{ t.text }}</time>{% else %}—{% endif %}</dd>
+    <dt>Mã thoát</dt><dd>{% if let Some(code) = cmd.exit_code %}{{ code }}{% else %}—{% endif %}</dd>
+    {% if !message.is_empty() %}<dt>Lời nhắn</dt><dd class="pre">{{ message }}</dd>{% endif %}
+    <dt>Mã lệnh</dt><dd><code>{{ cmd.id }}</code></dd>
+  </dl>
+</section>
+<section class="card">
+  <h2>Log</h2>
+  {% if let Some(log) = log %}{% if log.is_empty() %}<p class="muted">Log trống.</p>{% else %}<pre class="log">{{ log }}</pre>{% endif %}{% else %}<p class="muted">Chưa có kết quả.</p>{% endif %}
+</section>
+{% endblock %}

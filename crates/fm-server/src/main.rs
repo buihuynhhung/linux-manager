@@ -55,7 +55,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     // Vừa khởi động thì chưa máy nào có kết nối.
     state.store.reset_all_offline().await?;
 
-    let web_state = WebState::new(pool, state.store.clone());
+    let web_state = WebState::new(pool, state.store.clone(), state.registry.clone());
     if let Some(password) =
         auth::ensure_first_admin(&web_state.pool, &web_state.hashing, unix_now()).await?
     {

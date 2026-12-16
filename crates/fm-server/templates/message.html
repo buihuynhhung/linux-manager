@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block title %}{{ title }} · Fleet manager{% endblock %}
+{% block content %}
+<section class="card narrow">
+  <h1>{{ title }}</h1>
+  <p class="error">{{ text }}</p>
+  <p><a href="{{ back }}">← Quay lại</a></p>
+</section>
+{% endblock %}

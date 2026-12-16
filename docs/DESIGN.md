@@ -116,6 +116,14 @@ Các màn hình chính:
 3. **Thao tác hàng loạt**: chọn nhiều máy rồi gửi cùng một lệnh.
 4. **Lịch sử**: ai làm gì, lên máy nào, lúc nào, kết quả ra sao.
 
+Chi tiết màn hình điều khiển (bước 2.3):
+
+- Trang chi tiết máy có thẻ **Điều khiển**: nút Làm mới; Cập nhật kèm chọn "chỉ bản vá bảo mật" (`security`) hoặc "tất cả" (`all`); và một form chung cho Restart/Shutdown gồm thời gian chờ (0–30 phút) và lời nhắn (tối đa 500 byte, CRLF của trình duyệt đổi thành LF). Form HTML thường (POST `/machines/{id}/commands`, chuyển về trang máy), không cần JavaScript.
+- Restart/Shutdown: lần POST đầu chỉ trả trang xác nhận (tóm tắt thời gian chờ, lời nhắn, cảnh báo nếu máy offline kèm hạn chót); lệnh chỉ được tạo khi POST lại với `confirm=1`. Tham số được kiểm tra lại ở cả hai bước.
+- Chỉ tài khoản `admin` được tạo lệnh (`viewer` nhận 403). Máy đã thu hồi trả 404. Tạo lệnh ghi `audit_log` `command.create` với `user_id` của admin.
+- Thẻ **Lệnh gần đây** (10 lệnh) trên trang máy tự tải lại qua SSE: server phát sự kiện `machine` khi lệnh được tạo, gửi, ack hoặc có kết quả.
+- `/history` (lọc theo máy bằng `?machine=<id>`): 200 lệnh mới nhất, gồm lúc tạo, người tạo, máy, lệnh, trạng thái, lúc xong, mã thoát. `/history/{cmd_id}`: chi tiết và log. `/audit`: 200 mục `audit_log` mới nhất.
+
 Các crate chính: `axum` (HTTP và WebSocket), `rustls` (TLS và mTLS), `sqlx` với SQLite (truy vấn được kiểm tra lúc biên dịch, kèm migration), `askama` (template HTML), `rust-embed` (nhúng file tĩnh), `argon2` + `totp-rs` (đăng nhập).
 
 ## Giao thức agent – server
@@ -246,7 +254,7 @@ Chi tiết:
   - Đổi mật khẩu thì mọi session khác của tài khoản bị hủy. Đăng xuất xóa session trong DB.
   - Chống CSRF: ngoài `SameSite=Strict`, yêu cầu POST có header `Origin` khác `Host` bị từ chối (403).
   - Header: `Content-Security-Policy` chỉ cho script, style từ chính server (không script inline), `frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin` (không dùng `no-referrer`, vì khi đó trình duyệt gửi form với `Origin: null` và bị kiểm tra Origin chặn), trang HTML `Cache-Control: no-store`.
-  - Audit: `login`, `login.fail` (kèm bước và IP), `logout`, `user.setup`, `user.create`.
+  - Audit: `login`, `login.fail` (kèm bước và IP), `logout`, `user.setup`, `user.create`, `command.create` (kèm `cmd_id`, action, tham số, hạn chót).
 - Hai vai trò: `viewer` chỉ được xem, `admin` được ra lệnh.
 - Lệnh `reboot`, `shutdown`, và mọi thao tác hàng loạt đều phải xác nhận lần hai.
 - Mọi thao tác ghi vào `audit_log`, gồm ai, lúc nào, trên máy nào và tham số gì.

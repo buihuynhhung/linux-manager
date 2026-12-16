@@ -54,6 +54,39 @@
 </div>
 
 <section class="card">
+  <h2>Điều khiển</h2>
+  <div class="controls">
+    <form method="post" action="/machines/{{ status.id }}/commands">
+      <input type="hidden" name="action" value="refresh">
+      <button type="submit">Làm mới</button>
+    </form>
+    <form method="post" action="/machines/{{ status.id }}/commands" class="inline">
+      <input type="hidden" name="action" value="update">
+      <select name="mode" aria-label="Kiểu cập nhật">
+        <option value="security">Chỉ bản vá bảo mật</option>
+        <option value="all">Tất cả (apt + snap)</option>
+      </select>
+      <button type="submit">Cập nhật</button>
+    </form>
+  </div>
+  <form method="post" action="/machines/{{ status.id }}/commands" class="power">
+    <label>Chờ (phút, 0–30)
+      <input type="number" name="delay_min" min="0" max="30" value="5" required>
+    </label>
+    <label>Lời nhắn cho người đang dùng máy
+      <textarea name="message" maxlength="500" rows="2" placeholder="Hãy lưu công việc đang làm."></textarea>
+    </label>
+    <button type="submit" name="action" value="reboot" class="danger">Restart…</button>
+    <button type="submit" name="action" value="shutdown" class="danger">Shutdown…</button>
+  </form>
+</section>
+
+<section class="card">
+  <h2>Lệnh gần đây <a class="small" href="/history?machine={{ status.id }}">xem tất cả</a></h2>
+  {{ recent|safe }}
+</section>
+
+<section class="card">
   <h2>Mạng</h2>
   {% if let Some(inv) = inv %}
   <table class="list compact">

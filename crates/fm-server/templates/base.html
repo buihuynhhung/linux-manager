@@ -11,7 +11,10 @@
 </head>
 <body>
 <header class="top">
-  <a class="brand" href="/">Fleet manager</a>
+  <nav class="nav">
+    <a class="brand" href="/">Fleet manager</a>
+    {% if !user.is_empty() %}<a href="/">Máy</a> <a href="/history">Lịch sử</a> <a href="/audit">Audit</a>{% endif %}
+  </nav>
   {% if !user.is_empty() %}
   <form method="post" action="/logout" class="logout">
     <span class="who">{{ user }}</span>

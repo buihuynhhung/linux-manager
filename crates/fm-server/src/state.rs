@@ -31,7 +31,8 @@ impl SqliteStore {
         self.events.subscribe()
     }
 
-    fn notify(&self, machine_id: i64) {
+    /// Báo trang web rằng máy `machine_id` vừa đổi (trạng thái, inventory, lệnh).
+    pub fn notify(&self, machine_id: i64) {
         // Không ai nghe (chưa mở trang nào) thì bỏ qua.
         let _ = self.events.send(machine_id);
     }
@@ -207,6 +208,7 @@ impl StateStore for SqliteStore {
 
     async fn command_sent(&self, machine_id: i64, cmd: &Command) -> anyhow::Result<()> {
         commands::mark_sent(&self.pool, machine_id, cmd.cmd_id).await?;
+        self.notify(machine_id);
         Ok(())
     }
 
@@ -214,6 +216,8 @@ impl StateStore for SqliteStore {
         if !commands::ack(&self.pool, machine_id, ack).await? {
             // Ack lặp lại, hoặc cmd_id không thuộc máy này: bỏ qua.
             tracing::debug!(machine_id, cmd_id = %ack.cmd_id, "cmd_ack for no waiting command");
+        } else {
+            self.notify(machine_id);
         }
         Ok(())
     }
@@ -227,6 +231,7 @@ impl StateStore for SqliteStore {
                 exit_code = result.exit_code,
                 "command finished"
             );
+            self.notify(machine_id);
         } else {
             tracing::warn!(
                 machine_id,

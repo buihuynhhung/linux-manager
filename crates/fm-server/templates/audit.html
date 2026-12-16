@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block title %}Audit · Fleet manager{% endblock %}
+{% block content %}
+<h1>Nhật ký audit</h1>
+<table class="list compact">
+  <thead><tr><th>Lúc</th><th>Ai</th><th>Thao tác</th><th>Đối tượng</th><th>Chi tiết</th></tr></thead>
+  <tbody>
+  {% for e in entries %}
+  <tr>
+    <td>{% if let Some(t) = e.ts %}<time datetime="{{ t.iso }}">{{ t.text }}</time>{% endif %}</td>
+    <td>{{ e.user }}</td>
+    <td>{{ e.action }}</td>
+    <td>{{ e.target }}</td>
+    <td><code class="detail">{{ e.detail }}</code></td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% if entries.len() as i64 >= limit %}<p class="muted small">Chỉ hiện {{ limit }} mục mới nhất.</p>{% endif %}
+{% endblock %}

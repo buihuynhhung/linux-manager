@@ -125,10 +125,9 @@ pub fn clear_cookie() -> HeaderValue {
 /// Người dùng đã đăng nhập đầy đủ (mật khẩu + TOTP).
 #[derive(Debug, Clone)]
 pub struct AuthUser {
-    #[expect(dead_code, reason = "dùng khi ghi audit lệnh (giai đoạn 2)")]
     pub id: i64,
     pub username: String,
-    #[expect(dead_code, reason = "phân quyền admin/viewer (giai đoạn 3)")]
+    /// `admin` hoặc `viewer`; chỉ admin được ra lệnh.
     pub role: String,
     pub expires_at: i64,
 }

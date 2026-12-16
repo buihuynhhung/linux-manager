@@ -1,0 +1,20 @@
+<div data-machine="{{ machine_id }}" data-src="/machines/{{ machine_id }}/commands">
+{% if commands.is_empty() %}
+<p class="muted">Chưa có lệnh nào.</p>
+{% else %}
+<table class="list compact">
+  <thead><tr><th>Lúc tạo</th><th>Lệnh</th><th>Người tạo</th><th>Trạng thái</th><th></th></tr></thead>
+  <tbody>
+  {% for c in commands %}
+  <tr>
+    <td>{% if let Some(t) = c.created_at %}<time datetime="{{ t.iso }}">{{ t.text }}</time>{% endif %}</td>
+    <td>{{ c.action }}</td>
+    <td>{{ c.user }}</td>
+    <td><span class="badge {{ c.status_class }}">{{ c.status }}</span></td>
+    <td><a href="/history/{{ c.id }}">chi tiết</a></td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+</div>
