@@ -35,6 +35,8 @@ pub struct CommandView {
     pub expires_at: Option<TimeView>,
     pub finished_at: Option<TimeView>,
     pub exit_code: Option<i64>,
+    /// Còn `pending` (chưa gửi xuống máy): admin hủy được.
+    pub cancellable: bool,
 }
 
 /// "Khởi động lại · chờ 5 phút" từ cột `action` và `params_json`.
@@ -68,6 +70,7 @@ fn status_label(status: &str) -> (String, &'static str) {
         Some(CommandStatus::Done) => ("Xong".into(), "on"),
         Some(CommandStatus::Failed) => ("Lỗi".into(), "err"),
         Some(CommandStatus::Expired) => ("Hết hạn".into(), "warn"),
+        Some(CommandStatus::Cancelled) => ("Đã hủy".into(), "off"),
         None => (status.to_owned(), "off"),
     }
 }
@@ -86,8 +89,10 @@ fn view(
     finished_at: Option<i64>,
     exit_code: Option<i64>,
 ) -> CommandView {
+    let cancellable = CommandStatus::parse(status) == Some(CommandStatus::Pending);
     let (status, status_class) = status_label(status);
     CommandView {
+        cancellable,
         id,
         machine_id,
         hostname,
@@ -149,17 +154,24 @@ async fn query_commands(
 pub struct RecentTpl {
     pub machine_id: i64,
     pub commands: Vec<CommandView>,
+    /// Hiện nút hủy cho lệnh đang chờ.
+    pub is_admin: bool,
 }
 
-pub(crate) async fn recent_tpl(state: &WebState, machine_id: i64) -> sqlx::Result<RecentTpl> {
+pub(crate) async fn recent_tpl(
+    state: &WebState,
+    machine_id: i64,
+    is_admin: bool,
+) -> sqlx::Result<RecentTpl> {
     Ok(RecentTpl {
         machine_id,
+        is_admin,
         commands: query_commands(state, Some(machine_id), RECENT_LIMIT).await?,
     })
 }
 
 pub async fn recent(
-    _user: AuthUser,
+    user: AuthUser,
     State(state): State<WebState>,
     Path(id): Path<i64>,
 ) -> Response {
@@ -168,7 +180,7 @@ pub async fn recent(
         Ok(None) => return StatusCode::NOT_FOUND.into_response(),
         Err(err) => return internal_error(err),
     }
-    match recent_tpl(&state, id).await {
+    match recent_tpl(&state, id, user.is_admin()).await {
         Ok(tpl) => render(tpl),
         Err(err) => internal_error(err),
     }
@@ -751,5 +763,54 @@ mod tests {
             describe("shutdown", Some(r#"{"delay_min":0,"message":""}"#)),
             "Tắt máy · ngay"
         );
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CancelForm {
+    /// `machine`: quay về trang máy; khác: về trang chi tiết lệnh.
+    #[serde(default)]
+    next: String,
+}
+
+/// Hủy lệnh còn `pending` (chỉ admin), ghi `command.cancel` vào audit.
+pub async fn cancel(
+    user: AuthUser,
+    State(state): State<WebState>,
+    Path(cmd_id): Path<String>,
+    Form(form): Form<CancelForm>,
+) -> Response {
+    let Ok(id) = cmd_id.parse::<Uuid>() else {
+        return not_found();
+    };
+    let detail = format!("/history/{id}");
+    if !user.is_admin() {
+        return error_page(
+            StatusCode::FORBIDDEN,
+            &user,
+            "Không hủy được lệnh",
+            "Tài khoản này chỉ được xem, không được hủy lệnh.",
+            detail,
+        );
+    }
+    match commands::cancel(&state.pool, id, Actor::User(user.id), unix_now()).await {
+        Ok((commands::CancelOutcome::Cancelled, Some(machine_id))) => {
+            state.store.notify(machine_id);
+            let back = if form.next == "machine" {
+                format!("/machines/{machine_id}")
+            } else {
+                detail
+            };
+            Redirect::to(&back).into_response()
+        }
+        Ok((commands::CancelOutcome::NotFound, _)) => not_found(),
+        Ok(_) => error_page(
+            StatusCode::CONFLICT,
+            &user,
+            "Không hủy được lệnh",
+            "Lệnh đã được gửi xuống máy hoặc đã xong; chỉ hủy được lệnh còn đang chờ.",
+            detail,
+        ),
+        Err(err) => internal_error(err),
     }
 }

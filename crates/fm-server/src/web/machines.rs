@@ -583,6 +583,17 @@ pub struct PackageView {
     pub source: String,
 }
 
+/// Một bản cập nhật đang chờ.
+#[derive(Debug, Clone)]
+pub struct UpdateView {
+    pub name: String,
+    pub version: String,
+    pub security: bool,
+}
+
+/// Số bản cập nhật tối đa hiện trên trang máy.
+const UPDATE_LIMIT: i64 = 500;
+
 #[derive(Template)]
 #[template(path = "packages.html")]
 struct PackagesTpl {
@@ -607,6 +618,8 @@ struct DetailTpl {
     inv: Option<InventoryView>,
     packages: PackagesTpl,
     recent: super::commands::RecentTpl,
+    /// Bản cập nhật đang chờ, bản vá bảo mật trước.
+    updates: Vec<UpdateView>,
 }
 
 fn parse_json<T: serde::de::DeserializeOwned>(id: i64, what: &str, json: &str) -> Option<T> {
@@ -798,8 +811,25 @@ async fn load_detail(
         }
     });
 
+    let updates = sqlx::query!(
+        "SELECT name, version, security FROM pending_updates WHERE machine_id = ?
+         ORDER BY security DESC, name LIMIT ?",
+        id,
+        UPDATE_LIMIT
+    )
+    .fetch_all(&state.pool)
+    .await?
+    .into_iter()
+    .map(|u| UpdateView {
+        name: u.name,
+        version: u.version,
+        security: u.security != 0,
+    })
+    .collect();
+
     let tags = crate::tags::from_json(id, &m.tags);
     Ok(Some(DetailTpl {
+        updates,
         user,
         is_admin,
         tags_text: tags.join(", "),
@@ -811,7 +841,7 @@ async fn load_detail(
         live,
         inv,
         packages: query_packages(state, id, "").await?,
-        recent: super::commands::recent_tpl(state, id).await?,
+        recent: super::commands::recent_tpl(state, id, is_admin).await?,
     }))
 }
 

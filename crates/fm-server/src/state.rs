@@ -1,5 +1,5 @@
 //! Ghi trạng thái máy vào SQLite: online/offline, `last_seen`, `machine_state`,
-//! `inventory` và `packages`.
+//! `inventory`, `packages` và `pending_updates`.
 
 use fm_proto::{
     CmdAck, CmdResult, Command, Fingerprint, Heartbeat, Hello, Inventory, InventoryHash,
@@ -193,6 +193,24 @@ impl StateStore for SqliteStore {
                 pkg.name,
                 pkg.version,
                 source,
+            )
+            .execute(&mut *tx)
+            .await?;
+        }
+        sqlx::query!(
+            "DELETE FROM pending_updates WHERE machine_id = ?",
+            machine_id
+        )
+        .execute(&mut *tx)
+        .await?;
+        for u in &inv.updates {
+            sqlx::query!(
+                "INSERT INTO pending_updates (machine_id, name, version, security)
+                 VALUES (?, ?, ?, ?)",
+                machine_id,
+                u.name,
+                u.version,
+                u.security,
             )
             .execute(&mut *tx)
             .await?;

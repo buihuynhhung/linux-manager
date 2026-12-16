@@ -2043,3 +2043,97 @@ async fn summary_cards_search_sort_and_attention_filter() {
     assert_eq!(odd.status, StatusCode::OK);
     assert!(has_row(&odd.body, a) && has_row(&odd.body, b) && has_row(&odd.body, c));
 }
+
+#[tokio::test]
+async fn pending_updates_are_listed_and_pending_commands_can_be_cancelled() {
+    let web = start().await;
+    let (full, _) = first_login(&web).await;
+    let ws = add_machine(&web, "ws-upd").await;
+    web.store.inventory(ws, &sample_inventory()).await.unwrap();
+
+    // Danh sách bản cập nhật: bản vá bảo mật trước.
+    let d = get(&web, &format!("/machines/{ws}"), Some(&full)).await;
+    assert!(d.body.contains("Bản cập nhật đang chờ"));
+    let bash = d.body.find("<td>bash</td><td>5.3</td>").unwrap();
+    let vim = d.body.find("<td>vim</td><td>9.2</td>").unwrap();
+    assert!(bash < vim);
+
+    // Lệnh tạo lúc máy offline: còn pending, có nút hủy.
+    let r = post(
+        &web,
+        &format!("/machines/{ws}/commands"),
+        Some(&full),
+        &[("action", "update"), ("mode", "all")],
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER);
+    let id: String = sqlx::query_scalar!(r#"SELECT id AS "id!" FROM commands"#)
+        .fetch_one(&web.pool)
+        .await
+        .unwrap();
+    let recent = get(&web, &format!("/machines/{ws}/commands"), Some(&full)).await;
+    assert!(
+        recent
+            .body
+            .contains(&format!(r#"action="/history/{id}/cancel""#))
+    );
+    let detail = get(&web, &format!("/history/{id}"), Some(&full)).await;
+    assert!(detail.body.contains("Hủy lệnh"));
+
+    let r = post(
+        &web,
+        &format!("/history/{id}/cancel"),
+        Some(&full),
+        &[("next", "machine")],
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER);
+    let status: String = sqlx::query_scalar!("SELECT status FROM commands WHERE id = ?", id)
+        .fetch_one(&web.pool)
+        .await
+        .unwrap();
+    assert_eq!(status, "cancelled");
+    let recent = get(&web, &format!("/machines/{ws}/commands"), Some(&full)).await;
+    assert!(recent.body.contains("Đã hủy"));
+    assert!(!recent.body.contains("/cancel"));
+    // Hủy lần nữa: 409.
+    let r = post(&web, &format!("/history/{id}/cancel"), Some(&full), &[]).await;
+    assert_eq!(r.status, StatusCode::CONFLICT);
+    let r = post(
+        &web,
+        "/history/00000000-0000-4000-8000-000000000000/cancel",
+        Some(&full),
+        &[],
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+
+    // Viewer: không có nút, POST bị 403.
+    let r = post(
+        &web,
+        &format!("/machines/{ws}/commands"),
+        Some(&full),
+        &[("action", "refresh")],
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER);
+    sqlx::query!("UPDATE users SET role = 'viewer'")
+        .execute(&web.pool)
+        .await
+        .unwrap();
+    let recent = get(&web, &format!("/machines/{ws}/commands"), Some(&full)).await;
+    assert!(!recent.body.contains("/cancel"));
+    let pending: String =
+        sqlx::query_scalar!(r#"SELECT id AS "id!" FROM commands WHERE status = 'pending'"#)
+            .fetch_one(&web.pool)
+            .await
+            .unwrap();
+    let r = post(
+        &web,
+        &format!("/history/{pending}/cancel"),
+        Some(&full),
+        &[],
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+}

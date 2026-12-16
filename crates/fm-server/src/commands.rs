@@ -4,7 +4,8 @@
 //!
 //! Trạng thái: `pending` → `sent` (đã ghi xuống WebSocket) → `running` (agent
 //! gửi `cmd_ack`) → `done` / `failed` / `expired` (agent gửi `cmd_result`, hoặc
-//! server tự đánh dấu quá hạn).
+//! server tự đánh dấu quá hạn). Admin hủy được lệnh còn `pending`
+//! (→ `cancelled`).
 
 use std::time::Duration;
 
@@ -41,6 +42,7 @@ pub enum CommandStatus {
     Done,
     Failed,
     Expired,
+    Cancelled,
 }
 
 impl CommandStatus {
@@ -52,6 +54,7 @@ impl CommandStatus {
             Self::Done => "done",
             Self::Failed => "failed",
             Self::Expired => "expired",
+            Self::Cancelled => "cancelled",
         }
     }
 
@@ -63,6 +66,7 @@ impl CommandStatus {
             "done" => Self::Done,
             "failed" => Self::Failed,
             "expired" => Self::Expired,
+            "cancelled" => Self::Cancelled,
             _ => return None,
         })
     }
@@ -327,6 +331,57 @@ pub async fn deliverable(
     Ok(out)
 }
 
+/// Kết quả hủy lệnh.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CancelOutcome {
+    Cancelled,
+    /// Lệnh không còn `pending` (đã gửi, đang chạy hoặc đã xong).
+    NotPending,
+    NotFound,
+}
+
+/// `pending` → `cancelled` (chỉ lệnh chưa được gửi xuống máy), ghi
+/// `command.cancel` vào audit trong cùng transaction. Trả máy của lệnh.
+pub async fn cancel(
+    pool: &SqlitePool,
+    cmd_id: Uuid,
+    actor: Actor,
+    now: i64,
+) -> anyhow::Result<(CancelOutcome, Option<i64>)> {
+    let id = cmd_id.to_string();
+    let mut tx = pool.begin().await?;
+    let Some(machine_id) = sqlx::query_scalar!("SELECT machine_id FROM commands WHERE id = ?", id)
+        .fetch_optional(&mut *tx)
+        .await?
+    else {
+        return Ok((CancelOutcome::NotFound, None));
+    };
+    let done = sqlx::query!(
+        "UPDATE commands SET status = 'cancelled', finished_at = ?
+         WHERE id = ? AND status = 'pending'",
+        now,
+        id,
+    )
+    .execute(&mut *tx)
+    .await?;
+    if done.rows_affected() == 0 {
+        return Ok((CancelOutcome::NotPending, Some(machine_id)));
+    }
+    let target = format!("machine:{machine_id}");
+    audit::record(
+        &mut tx,
+        now,
+        actor,
+        "command.cancel",
+        Some(&target),
+        &serde_json::json!({ "cmd_id": id }),
+    )
+    .await?;
+    tx.commit().await?;
+    tracing::info!(machine_id, %cmd_id, "command cancelled");
+    Ok((CancelOutcome::Cancelled, Some(machine_id)))
+}
+
 /// `pending` → `sent` sau khi lệnh đã được ghi xuống WebSocket.
 pub async fn mark_sent(pool: &SqlitePool, machine_id: i64, cmd_id: Uuid) -> sqlx::Result<()> {
     let id = cmd_id.to_string();
@@ -343,11 +398,15 @@ pub async fn mark_sent(pool: &SqlitePool, machine_id: i64, cmd_id: Uuid) -> sqlx
 
 /// `pending`/`sent` → `running` khi agent báo đã nhận. Trả `false` nếu không
 /// có lệnh đó cho máy này ở trạng thái chờ (ví dụ ack lặp lại).
+///
+/// `cancelled` cũng được nhận: admin hủy đúng lúc lệnh vừa được ghi xuống
+/// kết nối (trước khi kịp thành `sent`), agent vẫn chạy nó, nên trạng thái
+/// phải theo sự thật thay vì giữ "đã hủy".
 pub async fn ack(pool: &SqlitePool, machine_id: i64, ack: &CmdAck) -> sqlx::Result<bool> {
     let id = ack.cmd_id.to_string();
     let done = sqlx::query!(
-        "UPDATE commands SET status = 'running'
-         WHERE id = ? AND machine_id = ? AND status IN ('pending', 'sent')",
+        "UPDATE commands SET status = 'running', finished_at = NULL
+         WHERE id = ? AND machine_id = ? AND status IN ('pending', 'sent', 'cancelled')",
         id,
         machine_id,
     )
@@ -369,7 +428,7 @@ pub async fn finish(
     let log = result.log.as_str();
     let done = sqlx::query!(
         "UPDATE commands SET status = ?, finished_at = ?, exit_code = ?, log = ?
-         WHERE id = ? AND machine_id = ? AND status IN ('pending', 'sent', 'running')",
+         WHERE id = ? AND machine_id = ? AND status IN ('pending', 'sent', 'running', 'cancelled')",
         status,
         now,
         result.exit_code,
