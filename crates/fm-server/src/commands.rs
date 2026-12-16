@@ -227,28 +227,36 @@ async fn insert(
 }
 
 /// Chuyển mọi lệnh chưa tới máy (`pending`, `sent`) đã quá hạn sang `expired`.
-/// Trả số lệnh bị đánh dấu.
-pub async fn expire_due(pool: &SqlitePool, now: i64) -> sqlx::Result<u64> {
-    let done = sqlx::query!(
+/// Trả `machine_id` của các lệnh bị đánh dấu (mỗi lệnh một phần tử).
+pub async fn expire_due(pool: &SqlitePool, now: i64) -> sqlx::Result<Vec<i64>> {
+    sqlx::query_scalar!(
         "UPDATE commands SET status = 'expired', finished_at = ?
-         WHERE status IN ('pending', 'sent') AND expires_at <= ?",
+         WHERE status IN ('pending', 'sent') AND expires_at <= ?
+         RETURNING machine_id",
         now,
         now,
     )
-    .execute(pool)
-    .await?;
-    Ok(done.rows_affected())
+    .fetch_all(pool)
+    .await
 }
 
-/// Quét lệnh quá hạn mãi mãi (chạy trong task riêng của server).
-pub async fn run_expiry(pool: SqlitePool) {
+/// Quét lệnh quá hạn mãi mãi (chạy trong task riêng của server). Máy có lệnh
+/// vừa hết hạn được báo qua SSE để "Lệnh gần đây" và lịch sử cập nhật ngay.
+pub async fn run_expiry(pool: SqlitePool, store: crate::state::SqliteStore) {
     let mut ticker = tokio::time::interval(EXPIRY_SWEEP);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         ticker.tick().await;
         match expire_due(&pool, crate::unix_now()).await {
-            Ok(0) => {}
-            Ok(n) => tracing::info!(count = n, "commands expired"),
+            Ok(mut machines) if !machines.is_empty() => {
+                tracing::info!(count = machines.len(), "commands expired");
+                machines.sort_unstable();
+                machines.dedup();
+                for machine_id in machines {
+                    store.notify(machine_id);
+                }
+            }
+            Ok(_) => {}
             Err(err) => tracing::error!(error = %err, "cannot expire commands"),
         }
     }
