@@ -23,9 +23,10 @@ StandardOutput=journal
 StandardError=journal
 # Giới hạn vừa phải: không chặn ghi /usr, /etc (apt cần) và /home, /run/user
 # (notify-send tới phiên desktop của người dùng ở giai đoạn 2).
+# Không dùng ProtectKernelModules (che /usr/lib/modules, chặn modprobe) hay
+# ProtectKernelTunables (/proc/sys, /sys chỉ đọc): apt chạy dưới agent kế thừa
+# sandbox này, nên cài bản kernel mới, DKMS hay postinst gọi sysctl sẽ lỗi.
 PrivateTmp=yes
-ProtectKernelModules=yes
-ProtectKernelTunables=yes
 ProtectControlGroups=yes
 LockPersonality=yes
 
