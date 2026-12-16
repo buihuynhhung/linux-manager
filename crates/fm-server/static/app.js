@@ -56,6 +56,10 @@
   document.addEventListener("DOMContentLoaded", function () {
     localTimes(document);
     markNav();
+    // Bộ lọc theo ngày: gửi kèm múi giờ của trình duyệt (phút lệch so với UTC).
+    document.querySelectorAll("form[data-tz] input[name=tz]").forEach(function (i) {
+      i.value = String(-new Date().getTimezoneOffset());
+    });
     setInterval(function () {
       document.querySelectorAll("time.rel[datetime]").forEach(function (t) {
         var d = new Date(t.getAttribute("datetime"));

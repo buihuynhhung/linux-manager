@@ -12,6 +12,7 @@
 {% if !query.is_empty() %}
 <p class="muted small">{% if rows.is_empty() %}Không máy nào có gói {% if exact %}tên{% else %}bắt đầu bằng{% endif %} “{{ query }}”.{% else %}{{ machines }} máy có gói {% if exact %}tên{% else %}bắt đầu bằng{% endif %} “{{ query }}”{% if truncated %} (chỉ hiện {{ limit }} dòng đầu, gõ cụ thể hơn để thu hẹp){% endif %}.{% endif %}</p>
 {% if !rows.is_empty() %}
+<p><a href="/software.csv?q={{ query|urlencode_strict }}{% if exact %}&amp;exact=1{% endif %}" download>Xuất CSV (mọi dòng)</a></p>
 <table class="list compact">
   <thead><tr><th>Gói</th><th>Phiên bản</th><th>Nguồn</th><th>Máy</th><th>Trạng thái</th></tr></thead>
   <tbody>

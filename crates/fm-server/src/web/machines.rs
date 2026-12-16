@@ -509,6 +509,65 @@ pub async fn list(
     }
 }
 
+/// Danh sách máy theo bộ lọc hiện tại (và thứ tự), dạng CSV.
+pub async fn export_csv(
+    _user: AuthUser,
+    State(state): State<WebState>,
+    Query(q): Query<ListQuery>,
+) -> Response {
+    let filter = Filter::from_query(&q);
+    let mut rows = match query_rows(&state, None, &filter).await {
+        Ok(r) => r,
+        Err(err) => return internal_error(err),
+    };
+    Sort::parse(&q.sort).apply(&mut rows);
+    let yes = |b: bool| if b { "có" } else { "" }.to_owned();
+    let body = super::csv::build(
+        &[
+            "Tên máy",
+            "Trạng thái",
+            "Liên lạc lần cuối (UTC)",
+            "IP",
+            "Hệ điều hành",
+            "Bản cập nhật",
+            "Bản vá bảo mật",
+            "Cần khởi động lại",
+            "Đĩa đầy nhất (%)",
+            "Agent cũ",
+            "Offline lâu",
+            "Tag",
+        ],
+        rows.into_iter().map(|r| {
+            vec![
+                r.hostname.clone(),
+                if r.online { "online" } else { "offline" }.to_owned(),
+                r.last_seen
+                    .as_ref()
+                    .map(|t| t.iso.clone())
+                    .unwrap_or_default(),
+                r.ips.join(" "),
+                r.os.clone(),
+                if r.has_inventory {
+                    r.updates.to_string()
+                } else {
+                    String::new()
+                },
+                if r.has_inventory {
+                    r.security.to_string()
+                } else {
+                    String::new()
+                },
+                yes(r.reboot),
+                r.disk_pct.map(|p| p.to_string()).unwrap_or_default(),
+                yes(r.agent_outdated),
+                yes(r.stale),
+                r.tags.join(", "),
+            ]
+        }),
+    );
+    super::csv::response(&super::csv::dated_name("may", unix_now()), body)
+}
+
 /// Một dòng (htmx tải lại khi có sự kiện SSE). Dòng không còn khớp bộ lọc
 /// (hoặc máy bị thu hồi) trả về rỗng để bỏ khỏi bảng.
 pub async fn row(

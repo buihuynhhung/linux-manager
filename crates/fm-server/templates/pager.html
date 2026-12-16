@@ -1,0 +1,7 @@
+{% if pager.prev.is_some() || pager.next.is_some() %}
+<nav class="pager" aria-label="Phân trang">
+  {% if let Some(p) = pager.prev %}<a href="{{ p }}">← Trang trước</a>{% endif %}
+  <span class="muted small">Trang {{ pager.page }}</span>
+  {% if let Some(n) = pager.next %}<a href="{{ n }}">Trang sau →</a>{% endif %}
+</nav>
+{% endif %}

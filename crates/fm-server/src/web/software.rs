@@ -3,7 +3,7 @@
 
 use askama::Template;
 use axum::extract::{Query, State};
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 
 use super::machines::render;
@@ -62,6 +62,55 @@ fn prefix_upper_bound(prefix: &str) -> String {
     format!("{prefix}\u{10FFFF}")
 }
 
+/// Kết quả tìm (tối đa `limit` dòng) và số máy khớp.
+async fn find(
+    state: &WebState,
+    query: &str,
+    exact: bool,
+    limit: i64,
+) -> sqlx::Result<(Vec<SoftwareRow>, i64)> {
+    let low = query.to_owned();
+    let high = if exact {
+        // Tên gói không chứa NUL, nên chỉ đúng `q` nằm trong [q, q + "\0").
+        format!("{low}\0")
+    } else {
+        prefix_upper_bound(&low)
+    };
+    let rows = sqlx::query!(
+        r#"SELECT p.name, p.version, p.source, m.id AS "machine_id!", m.hostname, m.online
+           FROM packages p JOIN machines m ON m.id = p.machine_id
+           WHERE p.name >= ? AND p.name < ? AND m.cert_fingerprint IS NOT NULL
+           ORDER BY p.name, m.hostname COLLATE NOCASE, m.id, p.source
+           LIMIT ?"#,
+        low,
+        high,
+        limit,
+    )
+    .fetch_all(&state.pool)
+    .await?;
+    let machines = sqlx::query_scalar!(
+        "SELECT COUNT(DISTINCT p.machine_id)
+         FROM packages p JOIN machines m ON m.id = p.machine_id
+         WHERE p.name >= ? AND p.name < ? AND m.cert_fingerprint IS NOT NULL",
+        low,
+        high,
+    )
+    .fetch_one(&state.pool)
+    .await?;
+    let rows = rows
+        .into_iter()
+        .map(|r| SoftwareRow {
+            name: r.name,
+            version: r.version,
+            source: r.source,
+            machine_id: r.machine_id,
+            hostname: r.hostname,
+            online: r.online != 0,
+        })
+        .collect();
+    Ok((rows, machines))
+}
+
 pub async fn search(
     user: AuthUser,
     State(state): State<WebState>,
@@ -81,57 +130,47 @@ pub async fn search(
     if tpl.query.is_empty() {
         return render(tpl);
     }
-    let low = tpl.query.clone();
-    let high = if exact {
-        // Tên gói không chứa NUL, nên chỉ đúng `q` nằm trong [q, q + "\0").
-        format!("{low}\0")
-    } else {
-        prefix_upper_bound(&low)
-    };
-    let limit = RESULT_LIMIT + 1;
-    let result = async {
-        let rows = sqlx::query!(
-            r#"SELECT p.name, p.version, p.source, m.id AS "machine_id!", m.hostname, m.online
-               FROM packages p JOIN machines m ON m.id = p.machine_id
-               WHERE p.name >= ? AND p.name < ? AND m.cert_fingerprint IS NOT NULL
-               ORDER BY p.name, m.hostname COLLATE NOCASE, m.id, p.source
-               LIMIT ?"#,
-            low,
-            high,
-            limit,
-        )
-        .fetch_all(&state.pool)
-        .await?;
-        let machines = sqlx::query_scalar!(
-            "SELECT COUNT(DISTINCT p.machine_id)
-             FROM packages p JOIN machines m ON m.id = p.machine_id
-             WHERE p.name >= ? AND p.name < ? AND m.cert_fingerprint IS NOT NULL",
-            low,
-            high,
-        )
-        .fetch_one(&state.pool)
-        .await?;
-        Ok::<_, sqlx::Error>((rows, machines))
-    };
-    let (rows, machines) = match result.await {
+    let (mut rows, machines) = match find(&state, &tpl.query, exact, RESULT_LIMIT + 1).await {
         Ok(v) => v,
         Err(err) => return internal_error(err),
     };
     tpl.truncated = rows.len() as i64 > RESULT_LIMIT;
+    rows.truncate(usize::try_from(RESULT_LIMIT).unwrap_or(usize::MAX));
     tpl.machines = machines;
-    tpl.rows = rows
-        .into_iter()
-        .take(usize::try_from(RESULT_LIMIT).unwrap_or(usize::MAX))
-        .map(|r| SoftwareRow {
-            name: r.name,
-            version: r.version,
-            source: r.source,
-            machine_id: r.machine_id,
-            hostname: r.hostname,
-            online: r.online != 0,
-        })
-        .collect();
+    tpl.rows = rows;
     render(tpl)
+}
+
+/// Số dòng tối đa của file CSV (dưới 50 máy, vài nghìn gói mỗi máy).
+const CSV_LIMIT: i64 = 200_000;
+
+/// Kết quả tìm phần mềm dạng CSV (không giới hạn 500 dòng như trang).
+pub async fn export_csv(
+    _user: AuthUser,
+    State(state): State<WebState>,
+    Query(q): Query<SoftwareQuery>,
+) -> Response {
+    let query = normalize(&q.q);
+    if query.is_empty() {
+        return (axum::http::StatusCode::BAD_REQUEST, "missing q").into_response();
+    }
+    let (rows, _) = match find(&state, &query, q.exact == "1", CSV_LIMIT).await {
+        Ok(v) => v,
+        Err(err) => return internal_error(err),
+    };
+    let body = super::csv::build(
+        &["Gói", "Phiên bản", "Nguồn", "Máy", "Trạng thái"],
+        rows.into_iter().map(|r| {
+            vec![
+                r.name,
+                r.version,
+                r.source,
+                r.hostname,
+                if r.online { "online" } else { "offline" }.to_owned(),
+            ]
+        }),
+    );
+    super::csv::response(&super::csv::dated_name("phan-mem", crate::unix_now()), body)
 }
 
 #[cfg(test)]

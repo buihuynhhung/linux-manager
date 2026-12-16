@@ -2137,3 +2137,155 @@ async fn pending_updates_are_listed_and_pending_commands_can_be_cancelled() {
     .await;
     assert_eq!(r.status, StatusCode::FORBIDDEN);
 }
+
+#[tokio::test]
+async fn csv_exports_follow_the_filters() {
+    let web = start().await;
+    let (full, _) = first_login(&web).await;
+    let a = add_machine(&web, "=evil,host").await;
+    web.store.online(a, &hello("ws-a")).await.unwrap();
+    // Hostname lạ (hello không cho, nhưng dữ liệu cũ hay sửa tay có thể có).
+    sqlx::query!("UPDATE machines SET hostname = '=evil,host' WHERE id = ?", a)
+        .execute(&web.pool)
+        .await
+        .unwrap();
+    web.store.inventory(a, &sample_inventory()).await.unwrap();
+    let b = add_machine(&web, "ws-b").await;
+    web.store.inventory(b, &sample_inventory()).await.unwrap();
+
+    let list = get(&web, "/", Some(&full)).await;
+    assert!(list.body.contains(r#"href="/machines.csv?sort=name""#));
+    let r = get(&web, "/machines.csv?status=online", Some(&full)).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert!(r.header("content-type").starts_with("text/csv"));
+    assert!(r.header("content-disposition").contains("attachment"));
+    assert!(r.body.starts_with('\u{feff}'));
+    let lines: Vec<&str> = r.body.trim_end().split("\r\n").collect();
+    assert_eq!(lines.len(), 2, "header + one online machine");
+    // Công thức bị vô hiệu, dấu phẩy được bọc ngoặc kép.
+    assert!(lines[1].starts_with("\"'=evil,host\",online,"));
+
+    let r = get(&web, "/software.csv?q=lib", Some(&full)).await;
+    assert_eq!(r.status, StatusCode::OK);
+    // 2 gói bắt đầu bằng "lib" × 2 máy + dòng tiêu đề.
+    assert_eq!(r.body.trim_end().split("\r\n").count(), 5);
+    let r = get(&web, "/software.csv?q=", Some(&full)).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        get(&web, "/machines.csv", None).await.status,
+        StatusCode::SEE_OTHER
+    );
+}
+
+#[tokio::test]
+async fn history_and_audit_filter_and_paginate() {
+    let web = start().await;
+    let (full, _) = first_login(&web).await;
+    let ws = add_machine(&web, "ws-h").await;
+    let other = add_machine(&web, "ws-other").await;
+    let admin = admin_id(&web).await;
+    let reg = Registry::default();
+    let now = unix_now();
+    // 105 lệnh refresh cho ws (hệ thống), 1 lệnh update của admin cho ws-other.
+    for i in 0..105 {
+        fm_server::commands::create(
+            &web.pool,
+            &reg,
+            ws,
+            &fm_proto::Action::Refresh,
+            fm_server::audit::Actor::System,
+            now - 1000 + i,
+        )
+        .await
+        .unwrap();
+    }
+    let upd = fm_server::commands::create(
+        &web.pool,
+        &reg,
+        other,
+        &fm_proto::Action::Update(fm_proto::UpdateParams {
+            mode: fm_proto::UpdateMode::All,
+        }),
+        fm_server::audit::Actor::User(admin),
+        now,
+    )
+    .await
+    .unwrap();
+    let old = fm_server::commands::create(
+        &web.pool,
+        &reg,
+        other,
+        &fm_proto::Action::Refresh,
+        fm_server::audit::Actor::System,
+        now - 40 * 86_400,
+    )
+    .await
+    .unwrap();
+
+    let count_rows = |body: &str| body.matches(r#"<a href="/history/"#).count();
+    let p1 = get(&web, "/history", Some(&full)).await;
+    assert_eq!(count_rows(&p1.body), 100);
+    assert!(p1.body.contains(r#"href="/history?page=2""#));
+    let p2 = get(&web, "/history?page=2", Some(&full)).await;
+    assert_eq!(count_rows(&p2.body), 7);
+    assert!(!p2.body.contains("page=3"));
+
+    let by_user = get(&web, &format!("/history?user={admin}"), Some(&full)).await;
+    assert_eq!(count_rows(&by_user.body), 1);
+    assert!(by_user.body.contains(&upd.to_string()));
+    let by_action = get(&web, "/history?action=update", Some(&full)).await;
+    assert_eq!(count_rows(&by_action.body), 1);
+    let by_machine = get(&web, &format!("/history?machine={other}"), Some(&full)).await;
+    assert_eq!(count_rows(&by_machine.body), 2);
+    let by_status = get(&web, "/history?status=done", Some(&full)).await;
+    assert_eq!(count_rows(&by_status.body), 0);
+    assert!(by_status.body.contains("Không có lệnh nào khớp"));
+
+    // Khoảng ngày (UTC, tz=0): lệnh cũ 40 ngày bị loại khi lọc từ 7 ngày trước.
+    let from = time::OffsetDateTime::from_unix_timestamp(now - 7 * 86_400)
+        .unwrap()
+        .date();
+    let from = format!(
+        "{:04}-{:02}-{:02}",
+        from.year(),
+        u8::from(from.month()),
+        from.day()
+    );
+    let recent = get(
+        &web,
+        &format!("/history?machine={other}&from={from}&tz=0"),
+        Some(&full),
+    )
+    .await;
+    assert_eq!(count_rows(&recent.body), 1);
+    assert!(!recent.body.contains(&old.to_string()));
+    // Giá trị lạ bị bỏ qua thay vì lỗi 400.
+    let odd = get(
+        &web,
+        "/history?machine=&user=x&action=shell&status=zzz&from=bad&page=-3",
+        Some(&full),
+    )
+    .await;
+    assert_eq!(odd.status, StatusCode::OK);
+    assert_eq!(count_rows(&odd.body), 100);
+
+    // Audit: lọc theo action và theo "hệ thống".
+    let a = get(
+        &web,
+        "/audit?action=command.create&user=system",
+        Some(&full),
+    )
+    .await;
+    assert_eq!(a.status, StatusCode::OK);
+    assert_eq!(a.body.matches("<td>command.create</td>").count(), 100);
+    assert!(a.body.contains("page=2"));
+    let a = get(
+        &web,
+        &format!("/audit?user={admin}&action=command.create"),
+        Some(&full),
+    )
+    .await;
+    assert_eq!(a.body.matches("<td>command.create</td>").count(), 1);
+    let a = get(&web, "/audit?action=user.setup", Some(&full)).await;
+    assert_eq!(a.body.matches("<td>user.setup</td>").count(), 1);
+}

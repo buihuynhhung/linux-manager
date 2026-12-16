@@ -42,6 +42,7 @@
   {% if sort != "name" %}<input type="hidden" name="sort" value="{{ sort }}">{% endif %}
   <button type="submit">Lọc</button>
   {% if filtered %}<a href="/">Bỏ lọc</a>{% endif %}
+  <a class="push-right" href="/machines.csv{{ sort_prefix }}sort={{ sort }}" download>Xuất CSV</a>
 </form>
 
 {% if is_admin %}<form method="post" action="/bulk" id="bulk"></form>{% endif %}

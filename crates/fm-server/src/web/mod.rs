@@ -2,6 +2,8 @@
 //! tĩnh nhúng vào binary (rust-embed), cập nhật online/offline qua SSE.
 
 mod commands;
+mod csv;
+mod history;
 mod install;
 mod login;
 mod machines;
@@ -118,6 +120,8 @@ fn load_pem_cert(
 pub fn router(state: WebState) -> Router {
     Router::new()
         .route("/", get(machines::list))
+        .route("/machines.csv", get(machines::export_csv))
+        .route("/software.csv", get(software::export_csv))
         .route("/machines/{id}", get(machines::detail))
         .route("/machines/{id}/row", get(machines::row))
         .route("/machines/{id}/status", get(machines::status))
@@ -129,10 +133,10 @@ pub fn router(state: WebState) -> Router {
             "/machines/{id}/commands",
             get(commands::recent).post(commands::create),
         )
-        .route("/history", get(commands::history))
+        .route("/history", get(history::history))
         .route("/history/{cmd_id}", get(commands::command_detail))
         .route("/history/{cmd_id}/cancel", post(commands::cancel))
-        .route("/audit", get(commands::audit))
+        .route("/audit", get(history::audit))
         .route("/users", get(users::list).post(users::create))
         .route("/users/{id}/role", post(users::set_role))
         .route("/users/{id}/reset", post(users::reset))
