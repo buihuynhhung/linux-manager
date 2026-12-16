@@ -1,0 +1,366 @@
+//! Hàng đợi lệnh: lệnh admin tạo ra được ghi vào bảng `commands` trước rồi mới
+//! gửi xuống máy. Máy offline thì lệnh chờ ở `pending` và được gửi khi máy kết
+//! nối lại; quá hạn chót thì chuyển sang `expired` và không bao giờ được gửi.
+//!
+//! Trạng thái: `pending` → `sent` (đã ghi xuống WebSocket) → `running` (agent
+//! gửi `cmd_ack`) → `done` / `failed` / `expired` (agent gửi `cmd_result`, hoặc
+//! server tự đánh dấu quá hạn).
+
+use std::time::Duration;
+
+use fm_proto::{Action, CmdAck, CmdResult, Command, ResultStatus, Uuid};
+use sqlx::SqlitePool;
+
+use crate::audit::{self, Actor};
+use crate::presence::Registry;
+
+/// Hạn mặc định của `reboot` và `shutdown`: 15 phút.
+pub const POWER_TTL_S: i64 = 15 * 60;
+/// Hạn mặc định của `update`: 24 giờ.
+pub const UPDATE_TTL_S: i64 = 24 * 60 * 60;
+/// Hạn mặc định của `refresh`: 15 phút (sau đó inventory đằng nào cũng được
+/// gửi lại khi máy kết nối, nên chờ lâu hơn không có ích).
+pub const REFRESH_TTL_S: i64 = 15 * 60;
+/// Chu kỳ quét lệnh quá hạn.
+pub const EXPIRY_SWEEP: Duration = Duration::from_secs(30);
+
+/// Hạn chót mặc định của mỗi action, tính bằng giây.
+pub fn default_ttl(action: &Action) -> i64 {
+    match action {
+        Action::Refresh => REFRESH_TTL_S,
+        Action::Update(_) => UPDATE_TTL_S,
+        Action::Reboot(_) | Action::Shutdown(_) => POWER_TTL_S,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommandStatus {
+    Pending,
+    Sent,
+    Running,
+    Done,
+    Failed,
+    Expired,
+}
+
+impl CommandStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Sent => "sent",
+            Self::Running => "running",
+            Self::Done => "done",
+            Self::Failed => "failed",
+            Self::Expired => "expired",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "pending" => Self::Pending,
+            "sent" => Self::Sent,
+            "running" => Self::Running,
+            "done" => Self::Done,
+            "failed" => Self::Failed,
+            "expired" => Self::Expired,
+            _ => return None,
+        })
+    }
+}
+
+impl From<ResultStatus> for CommandStatus {
+    fn from(s: ResultStatus) -> Self {
+        match s {
+            ResultStatus::Done => Self::Done,
+            ResultStatus::Failed => Self::Failed,
+            ResultStatus::Expired => Self::Expired,
+        }
+    }
+}
+
+/// Tách `Action` thành cột `action` và `params_json`.
+fn split_action(action: &Action) -> anyhow::Result<(String, Option<String>)> {
+    let mut value = serde_json::to_value(action)?;
+    let name = value
+        .get("action")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| anyhow::anyhow!("action without a name"))?
+        .to_owned();
+    let params = value
+        .as_object_mut()
+        .and_then(|o| o.remove("params"))
+        .map(|p| p.to_string());
+    Ok((name, params))
+}
+
+/// Dựng lại `Action` từ DB; đi qua deserialize nên tham số được kiểm tra lại.
+fn join_action(name: &str, params: Option<&str>) -> anyhow::Result<Action> {
+    let mut obj = serde_json::Map::new();
+    obj.insert("action".into(), name.into());
+    if let Some(p) = params {
+        obj.insert("params".into(), serde_json::from_str(p)?);
+    }
+    Ok(serde_json::from_value(serde_json::Value::Object(obj))?)
+}
+
+/// UUID phiên bản 4 từ bộ sinh số ngẫu nhiên của ring.
+fn random_uuid() -> anyhow::Result<Uuid> {
+    let mut b = crate::pki::random_bytes::<16>()?;
+    b[6] = (b[6] & 0x0f) | 0x40; // version 4
+    b[8] = (b[8] & 0x3f) | 0x80; // variant RFC 4122
+    Ok(Uuid::from_bytes(b))
+}
+
+/// Tạo lệnh cho một máy: ghi `commands` và `audit_log` trong cùng một
+/// transaction, rồi báo phiên của máy (nếu đang online) gửi xuống ngay.
+pub async fn create(
+    pool: &SqlitePool,
+    registry: &Registry,
+    machine_id: i64,
+    action: &Action,
+    actor: Actor,
+    now: i64,
+) -> anyhow::Result<Uuid> {
+    let cmd_id = random_uuid()?;
+    let id = cmd_id.to_string();
+    let (name, params) = split_action(action)?;
+    let expires_at = now + default_ttl(action);
+    let created_by = match actor {
+        Actor::User(id) => Some(id),
+        Actor::System => None,
+    };
+
+    let mut tx = pool.begin().await?;
+    sqlx::query!(
+        "INSERT INTO commands
+             (id, machine_id, action, params_json, status, created_by, created_at, expires_at)
+         VALUES (?, ?, ?, ?, 'pending', ?, ?, ?)",
+        id,
+        machine_id,
+        name,
+        params,
+        created_by,
+        now,
+        expires_at,
+    )
+    .execute(&mut *tx)
+    .await?;
+    let target = format!("machine:{machine_id}");
+    let params_value: serde_json::Value = match &params {
+        Some(p) => serde_json::from_str(p)?,
+        None => serde_json::Value::Null,
+    };
+    audit::record(
+        &mut tx,
+        now,
+        actor,
+        "command.create",
+        Some(&target),
+        &serde_json::json!({
+            "cmd_id": id,
+            "action": name,
+            "params": params_value,
+            "expires_at": expires_at,
+        }),
+    )
+    .await?;
+    tx.commit().await?;
+
+    tracing::info!(machine_id, %cmd_id, action = name, expires_at, "command queued");
+    registry.kick(machine_id);
+    Ok(cmd_id)
+}
+
+/// Chuyển mọi lệnh chưa tới máy (`pending`, `sent`) đã quá hạn sang `expired`.
+/// Trả số lệnh bị đánh dấu.
+pub async fn expire_due(pool: &SqlitePool, now: i64) -> sqlx::Result<u64> {
+    let done = sqlx::query!(
+        "UPDATE commands SET status = 'expired', finished_at = ?
+         WHERE status IN ('pending', 'sent') AND expires_at <= ?",
+        now,
+        now,
+    )
+    .execute(pool)
+    .await?;
+    Ok(done.rows_affected())
+}
+
+/// Quét lệnh quá hạn mãi mãi (chạy trong task riêng của server).
+pub async fn run_expiry(pool: SqlitePool) {
+    let mut ticker = tokio::time::interval(EXPIRY_SWEEP);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        ticker.tick().await;
+        match expire_due(&pool, crate::unix_now()).await {
+            Ok(0) => {}
+            Ok(n) => tracing::info!(count = n, "commands expired"),
+            Err(err) => tracing::error!(error = %err, "cannot expire commands"),
+        }
+    }
+}
+
+/// Những lệnh cần gửi xuống máy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Deliver {
+    /// Chỉ lệnh mới (`pending`): khi admin vừa tạo lệnh trong lúc máy online.
+    New,
+    /// Mọi lệnh chưa xong (`pending`, `sent`, `running`): khi máy vừa kết nối.
+    /// Lệnh đã gửi mà chưa có kết quả có thể đã mất cùng kết nối cũ; gửi lại
+    /// là an toàn vì agent bỏ qua `cmd_id` đã chạy (`done.log`) và trả lại kết
+    /// quả đã có. `running` được gửi lại kể cả khi đã quá hạn, để lấy kết quả
+    /// của lệnh đã chạy.
+    All,
+}
+
+/// Lệnh cần gửi xuống máy, cũ trước. Lệnh chưa tới máy mà đã quá hạn thì được
+/// đánh dấu `expired` ở đây, không bao giờ được gửi.
+pub async fn deliverable(
+    pool: &SqlitePool,
+    machine_id: i64,
+    now: i64,
+    which: Deliver,
+) -> anyhow::Result<Vec<Command>> {
+    sqlx::query!(
+        "UPDATE commands SET status = 'expired', finished_at = ?
+         WHERE machine_id = ? AND status IN ('pending', 'sent') AND expires_at <= ?",
+        now,
+        machine_id,
+        now,
+    )
+    .execute(pool)
+    .await?;
+
+    let all = which == Deliver::All;
+    let rows = sqlx::query!(
+        r#"SELECT id AS "id!", action, params_json, expires_at FROM commands
+           WHERE machine_id = ?
+             AND (status = 'pending' OR (? AND status IN ('sent', 'running')))
+           ORDER BY created_at, rowid"#,
+        machine_id,
+        all,
+    )
+    .fetch_all(pool)
+    .await?;
+
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        let parsed = row
+            .id
+            .parse::<Uuid>()
+            .map_err(anyhow::Error::from)
+            .and_then(|id| Ok((id, join_action(&row.action, row.params_json.as_deref())?)));
+        match parsed {
+            Ok((cmd_id, action)) => out.push(Command {
+                cmd_id,
+                expires_at: row.expires_at,
+                action,
+            }),
+            // Không thể xảy ra qua code này; bỏ qua thay vì chặn cả hàng đợi.
+            Err(err) => {
+                tracing::error!(machine_id, cmd_id = row.id, error = %err, "corrupt command row")
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// `pending` → `sent` sau khi lệnh đã được ghi xuống WebSocket.
+pub async fn mark_sent(pool: &SqlitePool, machine_id: i64, cmd_id: Uuid) -> sqlx::Result<()> {
+    let id = cmd_id.to_string();
+    sqlx::query!(
+        "UPDATE commands SET status = 'sent'
+         WHERE id = ? AND machine_id = ? AND status = 'pending'",
+        id,
+        machine_id,
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// `pending`/`sent` → `running` khi agent báo đã nhận. Trả `false` nếu không
+/// có lệnh đó cho máy này ở trạng thái chờ (ví dụ ack lặp lại).
+pub async fn ack(pool: &SqlitePool, machine_id: i64, ack: &CmdAck) -> sqlx::Result<bool> {
+    let id = ack.cmd_id.to_string();
+    let done = sqlx::query!(
+        "UPDATE commands SET status = 'running'
+         WHERE id = ? AND machine_id = ? AND status IN ('pending', 'sent')",
+        id,
+        machine_id,
+    )
+    .execute(pool)
+    .await?;
+    Ok(done.rows_affected() > 0)
+}
+
+/// Ghi kết quả của lệnh chưa xong. Lệnh của máy khác hoặc đã có kết quả thì
+/// bỏ qua và trả `false`.
+pub async fn finish(
+    pool: &SqlitePool,
+    machine_id: i64,
+    result: &CmdResult,
+    now: i64,
+) -> sqlx::Result<bool> {
+    let id = result.cmd_id.to_string();
+    let status = CommandStatus::from(result.status).as_str();
+    let log = result.log.as_str();
+    let done = sqlx::query!(
+        "UPDATE commands SET status = ?, finished_at = ?, exit_code = ?, log = ?
+         WHERE id = ? AND machine_id = ? AND status IN ('pending', 'sent', 'running')",
+        status,
+        now,
+        result.exit_code,
+        log,
+        id,
+        machine_id,
+    )
+    .execute(pool)
+    .await?;
+    Ok(done.rows_affected() > 0)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use fm_proto::{DelayMin, NotifyMessage, PowerParams, UpdateMode, UpdateParams};
+
+    #[test]
+    fn action_columns_round_trip() {
+        let actions = [
+            Action::Refresh,
+            Action::Update(UpdateParams {
+                mode: UpdateMode::Security,
+            }),
+            Action::Reboot(PowerParams {
+                delay_min: DelayMin::new(5).unwrap(),
+                message: NotifyMessage::new("Bảo trì".into()).unwrap(),
+            }),
+        ];
+        for a in actions {
+            let (name, params) = split_action(&a).unwrap();
+            assert_eq!(join_action(&name, params.as_deref()).unwrap(), a);
+        }
+        assert_eq!(
+            split_action(&Action::Refresh).unwrap(),
+            ("refresh".into(), None)
+        );
+    }
+
+    #[test]
+    fn stored_params_are_validated_again() {
+        let bad = r#"{"delay_min":31,"message":""}"#;
+        assert!(join_action("reboot", Some(bad)).is_err());
+        assert!(join_action("shell", None).is_err());
+    }
+
+    #[test]
+    fn default_deadlines() {
+        assert_eq!(default_ttl(&Action::Refresh), 15 * 60);
+        let update = Action::Update(UpdateParams {
+            mode: UpdateMode::All,
+        });
+        assert_eq!(default_ttl(&update), 24 * 3600);
+    }
+}

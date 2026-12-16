@@ -100,7 +100,11 @@ Các thành phần bên trong:
   - Mỗi máy giữ tối đa một kết nối. Kết nối mới (ví dụ nối lại sau khi rớt VPN) đẩy kết nối cũ ra; kết nối cũ đóng mà không đánh dấu offline.
   - Khung sai giao thức, sai phiên bản hoặc tham số ngoài phạm vi thì đóng kết nối. Mỗi khung tối đa 8 MiB.
   - Khi server khởi động, mọi máy được đặt về offline vì chưa có kết nối nào.
-- **Hàng đợi lệnh**: lệnh admin tạo ra được ghi vào SQLite trước rồi mới gửi xuống máy. Máy đang offline thì lệnh chờ, và được gửi khi máy kết nối lại, trừ khi đã quá hạn.
+- **Hàng đợi lệnh**: lệnh admin tạo ra được ghi vào SQLite trước rồi mới gửi xuống máy. Máy đang offline thì lệnh chờ, và được gửi khi máy kết nối lại, trừ khi đã quá hạn. Chi tiết:
+  - Tạo lệnh ghi `commands` (trạng thái `pending`) và `audit_log` (`command.create`, kèm `cmd_id`, action, tham số, hạn chót) trong một transaction, rồi báo phiên của máy nếu đang online.
+  - Máy vừa nối (sau `welcome`): gửi mọi lệnh `pending` và `sent` còn hạn, và mọi lệnh `running` (kể cả đã quá hạn, để lấy kết quả của lệnh đã chạy). Agent không chạy lặp nhờ `done.log`. Trong phiên, lệnh mới chỉ gửi lệnh `pending`.
+  - Lệnh `pending`/`sent` tới hạn chót thì thành `expired` (quét mỗi 30 giây, và kiểm tra lại ngay trước khi gửi). Lệnh `running` không bị hết hạn; chờ `cmd_result`.
+  - `cmd_ack`/`cmd_result` chỉ cập nhật lệnh của chính máy gửi và chưa có kết quả; tin lặp hoặc lạ bị bỏ qua (ghi log).
 - **API cho web**: REST JSON để lấy danh sách máy, chi tiết máy, tạo lệnh và xem lịch sử. Dùng Server-Sent Events để đẩy thay đổi lên trình duyệt ngay, không phải tải lại trang.
 - **Web UI**: HTML render phía server, thêm htmx cho phần tương tác. Toàn bộ được nhúng vào binary bằng `rust-embed`, không cần Node khi build hay chạy. htmx là bản 2.0.11 (`static/htmx.min.js`, SHA-256 `d6fdc75f204e6bdefa99b69bf1e6d4ac69b8a364f77929f45c13476b4000f717`), tải từ unpkg; cập nhật online/offline dùng `EventSource` trong `static/app.js` (vài chục dòng), không dùng extension SSE của htmx.
 - **SSE** (`GET /events`): mỗi khi một máy đổi online/offline hoặc có inventory mới, server gửi sự kiện `machine` mang `machine_id`; trang tải lại đúng dòng (hoặc ô trạng thái) đó bằng htmx. Heartbeat không phát sự kiện. Trình duyệt tụt lại quá xa thì nhận `reload`. Luồng tự đóng khi session hết hạn. Cổng 443 hỗ trợ HTTP/2 để nhiều tab mở SSE không hết giới hạn kết nối của HTTP/1.1.
@@ -130,8 +134,11 @@ Agent và server nói chuyện qua một WebSocket duy nhất, chạy trên mTLS
 
 Các quy tắc:
 
-- **Không chạy lặp**: mỗi lệnh có `cmd_id` là UUID. Agent ghi các `cmd_id` đã chạy vào `/var/lib/fm-agent/done.log`, nên một lệnh bị gửi lại sau khi mất kết nối sẽ không chạy lần hai.
-- **Hạn chót**: lệnh quá hạn thì bị bỏ, không chạy. Mặc định: `reboot` và `shutdown` hết hạn sau 15 phút, `update` sau 24 giờ.
+- **Không chạy lặp**: mỗi lệnh có `cmd_id` là UUID. Agent ghi các `cmd_id` đã chạy vào `/var/lib/fm-agent/done.log`, nên một lệnh bị gửi lại sau khi mất kết nối sẽ không chạy lần hai. Chi tiết:
+  - Mỗi dòng là `<cmd_id> <trạng thái>`: `start` được ghi và `fsync` **trước** khi chạy, rồi `done` / `failed` / `expired` khi có kết quả (trước khi gửi `cmd_result`, và với reboot/shutdown là trước khi gọi `systemctl`).
+  - Nhận lại `cmd_id` đã có kết quả: không chạy, gửi lại `cmd_result` với trạng thái đã ghi (kết quả cũ có thể đã mất cùng kết nối). Đang chạy: bỏ qua. Chỉ có `start` mà agent không còn chạy nó (agent bị tắt giữa chừng): không chạy lại, báo `failed`.
+  - Không ghi được `done.log` thì không chạy, báo `failed`. File được viết gọn khi quá 10 000 dòng, giữ 5 000 lệnh gần nhất.
+- **Hạn chót**: lệnh quá hạn thì bị bỏ, không chạy. Mặc định: `reboot` và `shutdown` hết hạn sau 15 phút, `update` sau 24 giờ, `refresh` sau 15 phút. Agent nhận lệnh đã quá hạn thì ghi `expired` vào `done.log` và trả `cmd_result` trạng thái `expired`.
 - **Tham số của `action`**: `update` có `mode` = `security` hoặc `all`. `reboot` và `shutdown` có `delay_min` (0–30) và `message` để báo cho người đang dùng máy. `message` tối đa 500 byte và không chứa ký tự điều khiển ngoài xuống dòng. Trên dây, `action` và `params` nằm cùng cấp với `cmd_id` và `expires_at` (Unix giây), ví dụ `{"type":"command","v":1,"cmd_id":"…","expires_at":1765790000,"action":"reboot","params":{"delay_min":5,"message":"…"}}`; `refresh` không có `params`.
 - **Phạm vi các trường khác**: `heartbeat_interval_s` trong `welcome` nằm trong 5–300 giây; `cpu_pct` trong `heartbeat` là số hữu hạn 0–100; `log` trong `cmd_result` tối đa 64 KiB (agent giữ phần cuối nếu dài hơn). Giá trị sai bị từ chối ngay khi deserialize (`fm-proto`).
 - **Hai chiều tách biệt**: tin nhắn Agent → Server và Server → Agent là hai kiểu riêng, nên một bên không nhận nhầm tin nhắn của chiều kia.
@@ -147,7 +154,7 @@ Toàn bộ dữ liệu nằm trong một file `fm.db` có 9 bảng, chạy ở c
 | `machine_state` | `machine_id`, `cpu_pct`, `mem_used`, `mem_total`, `disk_json`, `uptime`, `ips_json`, `logged_users_json`, `updated_at` | Ghi đè sau mỗi heartbeat; `ips_json` và `logged_users_json` là mảng JSON vì một máy có nhiều IP và nhiều người đăng nhập |
 | `inventory` | `machine_id`, `hash`, `hw_json`, `os_json`, `net_json`, `updates_count`, `security_updates`, `reboot_required`, `collected_at` | Ghi đè khi hash thay đổi; `net_json` là mảng card mạng (tên, MAC, IP); `collected_at` là lúc server nhận |
 | `packages` | `machine_id`, `name`, `version`, `source` (deb/snap) | Thay cả bộ khi inventory đổi; có index theo `name` để tìm máy nào cài gì |
-| `commands` | `id`, `machine_id`, `action`, `params_json`, `status`, `created_by`, `created_at`, `expires_at`, `finished_at`, `exit_code`, `log` | `status`: pending → sent → running → done / failed / expired |
+| `commands` | `id`, `machine_id`, `action`, `params_json`, `status`, `created_by`, `created_at`, `expires_at`, `finished_at`, `exit_code`, `log` | `id` là `cmd_id` (UUID dạng chuỗi). `status`: pending (đã ghi, chưa gửi) → sent (đã ghi xuống WebSocket) → running (agent gửi `cmd_ack`) → done / failed / expired. `params_json` NULL với `refresh`; `created_by` NULL khi lệnh do hệ thống tạo |
 | `users` | `id`, `username`, `password_hash`, `totp_secret`, `totp_last_step`, `role`, `created_at` | `role`: admin hoặc viewer. `username` không phân biệt hoa thường. `totp_secret` NULL nghĩa là chưa thiết lập: lần đăng nhập tới buộc đổi mật khẩu và quét mã. `totp_last_step` là bước 30 giây của mã đã dùng gần nhất, để mỗi mã chỉ dùng một lần |
 | `sessions` | `token_hash`, `user_id`, `stage`, `setup_secret`, `failed_attempts`, `created_at`, `expires_at` | Chỉ lưu SHA-256 của token trong cookie. `stage`: `totp` (đã qua mật khẩu, chờ mã), `setup` (chờ thiết lập lần đầu), `full` (đã đăng nhập). Session chờ hết hạn sau 10 phút, session đầy đủ sau 8 giờ |
 | `audit_log` | `id`, `ts`, `user_id`, `action`, `target`, `detail` | Chỉ thêm, không sửa, không xóa (trigger chặn `UPDATE`/`DELETE`); `user_id` NULL khi thao tác đến từ CLI trên server hoặc từ hệ thống |

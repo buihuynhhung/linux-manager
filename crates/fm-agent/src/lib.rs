@@ -1,5 +1,6 @@
 //! fm-agent: thư viện dùng chung cho binary và test.
 
+pub mod commands;
 pub mod config;
 pub mod connection;
 pub mod enroll;
@@ -25,4 +26,12 @@ pub fn fingerprint(der: &[u8]) -> Fingerprint {
     let mut out = [0u8; 32];
     out.copy_from_slice(digest.as_ref());
     Fingerprint::from_bytes(out)
+}
+
+/// Thời gian hiện tại, Unix giây.
+pub fn unix_now() -> i64 {
+    // Đồng hồ trước 1970 (không thể xảy ra trên máy thật) thì coi là 0.
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }

@@ -1,10 +1,14 @@
 //! Ghi trạng thái máy vào SQLite: online/offline, `last_seen`, `machine_state`,
 //! `inventory` và `packages`.
 
-use fm_proto::{Fingerprint, Heartbeat, Hello, Inventory, InventoryHash, PackageSource};
+use fm_proto::{
+    CmdAck, CmdResult, Command, Fingerprint, Heartbeat, Hello, Inventory, InventoryHash,
+    PackageSource,
+};
 use sqlx::SqlitePool;
 use tokio::sync::broadcast;
 
+use crate::commands::{self, Deliver};
 use crate::presence::StateStore;
 use crate::unix_now;
 
@@ -194,6 +198,42 @@ impl StateStore for SqliteStore {
         }
         tx.commit().await?;
         self.notify(machine_id);
+        Ok(())
+    }
+
+    async fn deliverable(&self, machine_id: i64, which: Deliver) -> anyhow::Result<Vec<Command>> {
+        commands::deliverable(&self.pool, machine_id, unix_now(), which).await
+    }
+
+    async fn command_sent(&self, machine_id: i64, cmd: &Command) -> anyhow::Result<()> {
+        commands::mark_sent(&self.pool, machine_id, cmd.cmd_id).await?;
+        Ok(())
+    }
+
+    async fn command_ack(&self, machine_id: i64, ack: &CmdAck) -> anyhow::Result<()> {
+        if !commands::ack(&self.pool, machine_id, ack).await? {
+            // Ack lặp lại, hoặc cmd_id không thuộc máy này: bỏ qua.
+            tracing::debug!(machine_id, cmd_id = %ack.cmd_id, "cmd_ack for no waiting command");
+        }
+        Ok(())
+    }
+
+    async fn command_result(&self, machine_id: i64, result: &CmdResult) -> anyhow::Result<()> {
+        if commands::finish(&self.pool, machine_id, result, unix_now()).await? {
+            tracing::info!(
+                machine_id,
+                cmd_id = %result.cmd_id,
+                status = ?result.status,
+                exit_code = result.exit_code,
+                "command finished"
+            );
+        } else {
+            tracing::warn!(
+                machine_id,
+                cmd_id = %result.cmd_id,
+                "cmd_result for an unknown or already finished command; ignored"
+            );
+        }
         Ok(())
     }
 }
