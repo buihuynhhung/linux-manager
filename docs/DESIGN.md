@@ -187,12 +187,27 @@ Một số truy vấn cần nhanh, được hỗ trợ bằng index:
 4. Chạy `snap refresh`.
 5. Thu lại inventory và gửi `cmd_result` kèm log. Nếu cần khởi động lại, giao diện hiện cờ báo nhưng không tự restart.
 
+Chi tiết cài đặt:
+
+- Khóa dpkg được xem qua `/proc/locks` (khóa `fcntl` trên `/var/lib/dpkg/lock-frontend`, `/var/lib/dpkg/lock`, `/var/lib/apt/lists/lock`, `/var/cache/apt/archives/lock`), thăm dò mỗi 5 giây; quá 10 phút thì `failed` và không chạy gì. `apt-get` còn được đặt `-o DPkg::Lock::Timeout=120` phòng khi khóa bị giành ngay sau lúc kiểm tra.
+- `/var/lib/dpkg/updates` còn file nghĩa là lần cài trước bị ngắt: chạy `dpkg --force-confold --configure -a` trước tiên.
+- `snap refresh` chỉ chạy khi `mode` = `all` (mode `security` chỉ cài bản vá bảo mật qua `unattended-upgrade -v`), và vẫn chạy dù bước apt lỗi; máy không có snap thì bỏ qua.
+- apt chạy với `DEBIAN_FRONTEND=noninteractive`, `APT_LISTCHANGES_FRONTEND=none`, `LC_ALL=C`. Giới hạn thời gian: `apt-get update` 10 phút, nâng cấp 2 giờ, `snap refresh` 30 phút.
+- Log gồm từng dòng lệnh (`$ …`) kèm stdout/stderr; mã thoát là của bước lỗi đầu tiên (0 nếu không lỗi). Gửi lên giữ 64 KiB cuối.
+
 **Restart / Shutdown** (`reboot`, `shutdown`):
 
 1. Admin chọn thời gian chờ 0–30 phút và lời nhắn, rồi xác nhận lần hai trên giao diện.
 2. Agent gửi thông báo tới phiên desktop của người đang dùng máy (qua `notify-send` dưới user đó) và gửi `cmd_ack`.
 3. Hết thời gian chờ, agent gửi `cmd_result` trước, rồi mới gọi `systemctl reboot` hoặc `systemctl poweroff`.
 4. Với restart: khi agent kết nối lại sau khi máy khởi động, server ghi nhận lệnh đã hoàn tất.
+
+Chi tiết cài đặt:
+
+- Thông báo đi tới mỗi người đăng nhập (theo `utmp`) có D-Bus phiên ở `/run/user/<uid>/bus`: `runuser -u <user> -- notify-send --urgency=critical --app-name="Fleet manager" -- <tiêu đề> <lời nhắn>` với `DBUS_SESSION_BUS_ADDRESS` và `XDG_RUNTIME_DIR` của user đó. Tiêu đề kiểu "Máy sẽ khởi động lại sau 5 phút"; lời nhắn trống thì dùng "Hãy lưu công việc đang làm.". Gửi thông báo lỗi không chặn lệnh.
+- Agent ghi `done` vào `done.log`, đưa `cmd_result` vào hàng gửi, chờ tối đa 10 giây tới khi nó được ghi xuống WebSocket, rồi gọi `systemctl`. Mất mạng thì vẫn tắt máy; khi nối lại, server gửi lại lệnh `running` và agent trả lại kết quả đã ghi.
+
+**Thực thi trên agent.** Lệnh chạy trong task nền, tách khỏi phiên WebSocket, nên `update` dài không chặn heartbeat và vẫn chạy tiếp nếu kết nối rớt. `cmd_ack`/`cmd_result` đi qua một hàng gửi; phiên đang mở lấy ra gửi lên. `update`, `reboot`, `shutdown` chạy lần lượt, không chồng nhau. Mọi lệnh hệ thống đi qua trait `System`, chỉ chạy được các chương trình cố định (`apt-get`, `dpkg`, `unattended-upgrade`, `snap`, `systemctl`, `runuser`), không qua shell.
 
 **Máy offline lúc admin bấm.** Lệnh nằm ở trạng thái `pending`. Khi máy kết nối lại trước hạn chót thì lệnh được gửi xuống; quá hạn thì chuyển sang `expired` và hiện trong lịch sử. Không có chức năng Wake-on-LAN, vì máy ở xa nằm ngoài mạng LAN của công ty.
 

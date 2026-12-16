@@ -573,6 +573,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sysinfo",
+ "thiserror",
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite",
