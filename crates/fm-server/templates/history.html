@@ -3,9 +3,36 @@
 {% block content %}
 <h1>Lịch sử lệnh{% if let Some((id, host)) = machine %} · <a href="/machines/{{ id }}">{{ host }}</a>{% endif %}</h1>
 {% if machine.is_some() %}<p><a href="/history">← Mọi máy</a></p>{% endif %}
+<form method="get" action="/history" class="filters" data-tz>
+  {% if let Some((id, _)) = machine %}<input type="hidden" name="machine" value="{{ id }}">{% endif %}
+  <label>Người tạo
+    <select name="user">
+      <option value="">Tất cả</option>
+      {% for u in users %}<option value="{{ u.value }}"{% if u.value == f_user %} selected{% endif %}>{{ u.label }}</option>{% endfor %}
+    </select>
+  </label>
+  <label>Lệnh
+    <select name="action">
+      <option value="">Tất cả</option>
+      {% for a in actions %}<option value="{{ a.value }}"{% if a.value == f_action %} selected{% endif %}>{{ a.label }}</option>{% endfor %}
+    </select>
+  </label>
+  <label>Trạng thái
+    <select name="status">
+      <option value="">Tất cả</option>
+      {% for s in statuses %}<option value="{{ s.value }}"{% if s.value == f_status %} selected{% endif %}>{{ s.label }}</option>{% endfor %}
+    </select>
+  </label>
+  <label>Từ ngày <input type="date" name="from" value="{{ range.from }}"></label>
+  <label>Đến ngày <input type="date" name="to" value="{{ range.to }}"></label>
+  <input type="hidden" name="tz" value="0">
+  <button type="submit">Lọc</button>
+  {% if filtered %}<a href="/history{% if let Some((id, _)) = machine %}?machine={{ id }}{% endif %}">Bỏ lọc</a>{% endif %}
+</form>
 {% if commands.is_empty() %}
-<p class="muted">Chưa có lệnh nào.</p>
+<p class="muted">{% if filtered || pager.page > 1 %}Không có lệnh nào khớp.{% else %}Chưa có lệnh nào.{% endif %}</p>
 {% else %}
+<div class="table-wrap">
 <table class="list">
   <thead><tr><th>Lúc tạo</th><th>Người tạo</th><th>Máy</th><th>Lệnh</th><th>Trạng thái</th><th>Xong lúc</th><th>Mã thoát</th><th></th></tr></thead>
   <tbody>
@@ -24,6 +51,7 @@
   {% endfor %}
   </tbody>
 </table>
-{% if commands.len() as i64 >= limit %}<p class="muted small">Chỉ hiện {{ limit }} lệnh mới nhất.</p>{% endif %}
+</div>
 {% endif %}
+{% include "pager.html" %}
 {% endblock %}

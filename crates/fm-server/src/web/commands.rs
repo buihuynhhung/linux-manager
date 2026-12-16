@@ -3,7 +3,7 @@
 
 use askama::Template;
 use axum::Form;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use fm_proto::{Action, DelayMin, NotifyMessage, PowerParams, UpdateMode, UpdateParams, Uuid};
@@ -18,8 +18,6 @@ use crate::unix_now;
 
 /// Số lệnh gần đây hiện trên trang chi tiết máy.
 const RECENT_LIMIT: i64 = 10;
-/// Số dòng tối đa của màn hình Lịch sử và Audit.
-const HISTORY_LIMIT: i64 = 200;
 
 /// Một lệnh để hiển thị.
 #[derive(Debug, Clone)]
@@ -76,7 +74,7 @@ fn status_label(status: &str) -> (String, &'static str) {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn view(
+pub(super) fn view(
     id: String,
     machine_id: i64,
     hostname: String,
@@ -184,49 +182,6 @@ pub async fn recent(
         Ok(tpl) => render(tpl),
         Err(err) => internal_error(err),
     }
-}
-
-#[derive(Deserialize)]
-pub struct HistoryQuery {
-    machine: Option<i64>,
-}
-
-#[derive(Template)]
-#[template(path = "history.html")]
-struct HistoryTpl {
-    user: super::session::Nav,
-    machine: Option<(i64, String)>,
-    commands: Vec<CommandView>,
-    limit: i64,
-}
-
-pub async fn history(
-    user: AuthUser,
-    State(state): State<WebState>,
-    Query(q): Query<HistoryQuery>,
-) -> Response {
-    let commands = match query_commands(&state, q.machine, HISTORY_LIMIT).await {
-        Ok(c) => c,
-        Err(err) => return internal_error(err),
-    };
-    let machine = match q.machine {
-        None => None,
-        Some(id) => {
-            match sqlx::query_scalar!("SELECT hostname FROM machines WHERE id = ?", id)
-                .fetch_optional(&state.pool)
-                .await
-            {
-                Ok(h) => h.map(|h| (id, h)),
-                Err(err) => return internal_error(err),
-            }
-        }
-    };
-    render(HistoryTpl {
-        user: user.nav(),
-        machine,
-        commands,
-        limit: HISTORY_LIMIT,
-    })
 }
 
 #[derive(Template)]
@@ -632,52 +587,6 @@ pub async fn bulk(
         }
         Err(err) => internal_error(err),
     }
-}
-
-#[derive(Debug, Clone)]
-pub struct AuditView {
-    pub ts: Option<TimeView>,
-    pub user: String,
-    pub action: String,
-    pub target: String,
-    pub detail: String,
-}
-
-#[derive(Template)]
-#[template(path = "audit.html")]
-struct AuditTpl {
-    user: super::session::Nav,
-    entries: Vec<AuditView>,
-    limit: i64,
-}
-
-pub async fn audit(user: AuthUser, State(state): State<WebState>) -> Response {
-    let rows = match sqlx::query!(
-        r#"SELECT a.ts, u.username AS "username?", a.action, a.target, a.detail
-           FROM audit_log a LEFT JOIN users u ON u.id = a.user_id
-           ORDER BY a.id DESC LIMIT ?"#,
-        HISTORY_LIMIT
-    )
-    .fetch_all(&state.pool)
-    .await
-    {
-        Ok(r) => r,
-        Err(err) => return internal_error(err),
-    };
-    render(AuditTpl {
-        user: user.nav(),
-        entries: rows
-            .into_iter()
-            .map(|r| AuditView {
-                ts: time_view(r.ts),
-                user: r.username.unwrap_or_else(|| "hệ thống".into()),
-                action: r.action,
-                target: r.target.unwrap_or_default(),
-                detail: r.detail.unwrap_or_default(),
-            })
-            .collect(),
-        limit: HISTORY_LIMIT,
-    })
 }
 
 #[cfg(test)]

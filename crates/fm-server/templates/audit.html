@@ -2,6 +2,30 @@
 {% block title %}Audit · Fleet manager{% endblock %}
 {% block content %}
 <h1>Nhật ký audit</h1>
+<form method="get" action="/audit" class="filters" data-tz>
+  <label>Ai
+    <select name="user">
+      <option value="">Tất cả</option>
+      <option value="system"{% if f_user == "system" %} selected{% endif %}>hệ thống / CLI</option>
+      {% for u in users %}<option value="{{ u.value }}"{% if u.value == f_user %} selected{% endif %}>{{ u.label }}</option>{% endfor %}
+    </select>
+  </label>
+  <label>Thao tác
+    <select name="action">
+      <option value="">Tất cả</option>
+      {% for a in actions %}<option value="{{ a }}"{% if a.as_str() == f_action.as_str() %} selected{% endif %}>{{ a }}</option>{% endfor %}
+    </select>
+  </label>
+  <label>Từ ngày <input type="date" name="from" value="{{ range.from }}"></label>
+  <label>Đến ngày <input type="date" name="to" value="{{ range.to }}"></label>
+  <input type="hidden" name="tz" value="0">
+  <button type="submit">Lọc</button>
+  {% if filtered %}<a href="/audit">Bỏ lọc</a>{% endif %}
+</form>
+{% if entries.is_empty() %}
+<p class="muted">Không có mục nào khớp.</p>
+{% else %}
+<div class="table-wrap">
 <table class="list compact">
   <thead><tr><th>Lúc</th><th>Ai</th><th>Thao tác</th><th>Đối tượng</th><th>Chi tiết</th></tr></thead>
   <tbody>
@@ -16,5 +40,7 @@
   {% endfor %}
   </tbody>
 </table>
-{% if entries.len() as i64 >= limit %}<p class="muted small">Chỉ hiện {{ limit }} mục mới nhất.</p>{% endif %}
+</div>
+{% endif %}
+{% include "pager.html" %}
 {% endblock %}
