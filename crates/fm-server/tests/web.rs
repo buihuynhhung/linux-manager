@@ -1934,3 +1934,112 @@ async fn admin_revokes_a_machine_after_confirmation() {
     .await;
     assert_eq!(r.status, StatusCode::FORBIDDEN);
 }
+
+/// Hàng `<tr data-machine=…>` của máy `id` có trong trang không.
+fn has_row(body: &str, id: i64) -> bool {
+    body.contains(&format!(r#"<tr data-machine="{id}""#))
+}
+
+fn heartbeat_with(disk_used: u64, ip: &str) -> Heartbeat {
+    Heartbeat {
+        cpu_pct: CpuPct::new(5.0).unwrap(),
+        mem_used: 1,
+        mem_total: 2,
+        disks: vec![DiskUsage {
+            mount: "/".into(),
+            total: 100,
+            used: disk_used,
+        }],
+        uptime_s: 60,
+        ips: vec![ip.parse().unwrap()],
+        logged_users: vec![],
+    }
+}
+
+#[tokio::test]
+async fn summary_cards_search_sort_and_attention_filter() {
+    let web = start().await;
+    let (full, _) = first_login(&web).await;
+
+    // a: online, đĩa 95%, có bản vá bảo mật và cần khởi động lại.
+    let a = add_machine(&web, "ws-a").await;
+    web.store.online(a, &hello("ws-a")).await.unwrap();
+    web.store
+        .heartbeat(a, &heartbeat_with(95, "10.8.0.21"))
+        .await
+        .unwrap();
+    web.store.inventory(a, &sample_inventory()).await.unwrap();
+    // b: online, không có gì cần làm.
+    let b = add_machine(&web, "ws-b").await;
+    web.store.online(b, &hello("ws-b")).await.unwrap();
+    web.store
+        .heartbeat(b, &heartbeat_with(10, "192.168.5.7"))
+        .await
+        .unwrap();
+    // c: offline đã 10 ngày.
+    let c = add_machine(&web, "ws-c").await;
+    let old = unix_now() - 10 * 86_400;
+    sqlx::query!("UPDATE machines SET last_seen = ? WHERE id = ?", old, c)
+        .execute(&web.pool)
+        .await
+        .unwrap();
+
+    let list = get(&web, "/", Some(&full)).await;
+    assert_eq!(list.status, StatusCode::OK);
+    let body = &list.body;
+    assert!(body.contains(r#"<span class="num">3</span><span class="lbl">máy</span>"#));
+    assert!(body.contains(r#"<span class="num">2</span><span class="lbl">online</span>"#));
+    assert!(
+        body.contains(r#"<span class="num">1</span><span class="lbl">có bản vá bảo mật</span>"#)
+    );
+    assert!(body.contains(r#"<span class="num">2</span><span class="lbl">cần chú ý</span>"#));
+    assert!(body.contains("Đĩa 95%"));
+    assert!(body.contains("Offline lâu"));
+    assert!(body.contains("10.8.0.21"));
+
+    let att = get(&web, "/?need=attention", Some(&full)).await;
+    assert!(has_row(&att.body, a) && has_row(&att.body, c) && !has_row(&att.body, b));
+    let sec = get(&web, "/?need=security", Some(&full)).await;
+    assert!(has_row(&sec.body, a) && !has_row(&sec.body, b) && !has_row(&sec.body, c));
+    // Thẻ tóm tắt luôn đếm trên mọi máy, không theo bộ lọc.
+    assert!(
+        sec.body
+            .contains(r#"<span class="num">3</span><span class="lbl">máy</span>"#)
+    );
+
+    // Tìm theo tên (không phân biệt hoa thường) và theo IP.
+    let q = get(&web, "/?q=WS-B", Some(&full)).await;
+    assert!(has_row(&q.body, b) && !has_row(&q.body, a));
+    let q = get(&web, "/?q=10.8.0", Some(&full)).await;
+    assert!(has_row(&q.body, a) && !has_row(&q.body, b));
+    // Dòng tải lại qua SSE mang theo bộ lọc mới.
+    let row = get(
+        &web,
+        &format!("/machines/{b}/row?need=security"),
+        Some(&full),
+    )
+    .await;
+    assert_eq!(row.body.trim(), "");
+
+    // Sắp theo bản cập nhật: a (có bản vá) đứng đầu; liên kết sắp giữ bộ lọc.
+    let sorted = get(&web, "/?status=online&sort=updates", Some(&full)).await;
+    let pa = sorted
+        .body
+        .find(&format!(r#"<tr data-machine="{a}""#))
+        .unwrap();
+    let pb = sorted
+        .body
+        .find(&format!(r#"<tr data-machine="{b}""#))
+        .unwrap();
+    assert!(pa < pb);
+    // askama escape `&` trong thuộc tính; trình duyệt giải mã lại.
+    assert!(["&", "&amp;", "&#38;"].iter().any(|amp| {
+        sorted
+            .body
+            .contains(&format!(r#"href="/?status=online{amp}sort=seen""#))
+    }));
+    // Giá trị lạ bị bỏ qua.
+    let odd = get(&web, "/?need=everything&sort=random", Some(&full)).await;
+    assert_eq!(odd.status, StatusCode::OK);
+    assert!(has_row(&odd.body, a) && has_row(&odd.body, b) && has_row(&odd.body, c));
+}

@@ -2,11 +2,22 @@
 {% block title %}Máy · Fleet manager{% endblock %}
 {% block content %}
 <div data-live="list" data-qs="{{ qs }}">
-<h1>Máy <span class="muted small">{% if filtered %}{{ rows.len() }}/{{ total }} máy khớp bộ lọc · {% endif %}{{ online_count }}/{{ rows.len() }} online</span></h1>
-{% if total == 0 %}
+<h1>Máy <span class="muted small">{% if filtered %}{{ rows.len() }}/{{ summary.total }} máy khớp bộ lọc · {{ online_count }} online{% else %}{{ online_count }}/{{ rows.len() }} online{% endif %}</span></h1>
+{% if summary.total == 0 %}
 <p class="muted">Chưa có máy nào. Vào <a href="/install">Cài agent</a> để tạo token và lấy lệnh cài cho máy trạm.</p>
 {% else %}
+<nav class="summary" aria-label="Tóm tắt">
+  <a class="stat{% if !filtered %} active{% endif %}" href="/"><span class="num">{{ summary.total }}</span><span class="lbl">máy</span></a>
+  <a class="stat on{% if filter_status == "online" && filter_need.is_empty() %} active{% endif %}" href="/?status=online"><span class="num">{{ summary.online }}</span><span class="lbl">online</span></a>
+  <a class="stat warn{% if filter_need == "security" %} active{% endif %}" href="/?need=security"><span class="num">{{ summary.security }}</span><span class="lbl">có bản vá bảo mật</span></a>
+  <a class="stat warn{% if filter_need == "reboot" %} active{% endif %}" href="/?need=reboot"><span class="num">{{ summary.reboot }}</span><span class="lbl">cần khởi động lại</span></a>
+  <a class="stat err{% if filter_need == "attention" %} active{% endif %}" href="/?need=attention" title="Bản vá bảo mật, cần khởi động lại, đĩa ≥ 90%, agent cũ hoặc offline quá 7 ngày"><span class="num">{{ summary.attention }}</span><span class="lbl">cần chú ý</span></a>
+</nav>
+
 <form method="get" action="/" class="filters">
+  <label>Tìm
+    <input type="search" name="q" value="{{ filter_q }}" placeholder="Tên máy hoặc IP" maxlength="100">
+  </label>
   <label>Trạng thái
     <select name="status">
       <option value=""{% if filter_status.is_empty() %} selected{% endif %}>Tất cả</option>
@@ -20,22 +31,34 @@
       {% for t in all_tags %}<option value="{{ t }}"{% if t.as_str() == filter_tag.as_str() %} selected{% endif %}>{{ t }}</option>{% endfor %}
     </select>
   </label>
+  <label>Cần làm
+    <select name="need">
+      <option value=""{% if filter_need.is_empty() %} selected{% endif %}>Tất cả</option>
+      <option value="security"{% if filter_need == "security" %} selected{% endif %}>Có bản vá bảo mật</option>
+      <option value="reboot"{% if filter_need == "reboot" %} selected{% endif %}>Cần khởi động lại</option>
+      <option value="attention"{% if filter_need == "attention" %} selected{% endif %}>Cần chú ý</option>
+    </select>
+  </label>
+  {% if sort != "name" %}<input type="hidden" name="sort" value="{{ sort }}">{% endif %}
   <button type="submit">Lọc</button>
   {% if filtered %}<a href="/">Bỏ lọc</a>{% endif %}
 </form>
 
 {% if is_admin %}<form method="post" action="/bulk" id="bulk"></form>{% endif %}
+<div class="table-wrap">
 <table class="list">
-  <thead><tr>{% if is_admin %}<th class="pick"><input type="checkbox" data-select-all aria-label="Chọn tất cả"></th>{% endif %}<th>Tên máy</th><th>Trạng thái</th><th>Liên lạc lần cuối</th><th>Hệ điều hành</th><th>Bản cập nhật</th><th>Tag</th><th></th></tr></thead>
+  <thead><tr>{% if is_admin %}<th class="pick"><input type="checkbox" data-select-all aria-label="Chọn tất cả"></th>{% endif %}<th><a class="sort{% if sort == "name" %} current{% endif %}" href="/{{ sort_prefix }}sort=name">Tên máy</a></th><th>Trạng thái</th><th><a class="sort{% if sort == "seen" %} current{% endif %}" href="/{{ sort_prefix }}sort=seen">Liên lạc lần cuối</a></th><th>Hệ điều hành</th><th><a class="sort{% if sort == "updates" %} current{% endif %}" href="/{{ sort_prefix }}sort=updates">Bản cập nhật</a></th><th>Tag</th><th>Cảnh báo</th></tr></thead>
   <tbody>
   {% for row in rows %}{% include "machine_row.html" %}{% endfor %}
   </tbody>
 </table>
+</div>
 {% if rows.is_empty() %}<p class="muted">Không có máy nào khớp bộ lọc.</p>{% endif %}
 
 {% if is_admin %}
-<section class="card bulk">
-  <h2>Thao tác hàng loạt <span class="muted small">với các máy đã chọn; luôn có bước xác nhận</span></h2>
+<p class="muted small" data-bulk-hint hidden>Chọn máy ở cột đầu để Làm mới, Cập nhật, Restart hoặc Shutdown nhiều máy cùng lúc.</p>
+<section class="card bulk" data-bulk>
+  <h2>Thao tác hàng loạt <span class="muted small" data-bulk-count>với các máy đã chọn; luôn có bước xác nhận</span></h2>
   <div class="controls">
     <button type="submit" form="bulk" name="action" value="refresh">Làm mới</button>
     <span class="inline">
