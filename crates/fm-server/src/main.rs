@@ -62,6 +62,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
             path = %config.agent_deb.display(),
             sha256 = p.sha256(),
             bytes = p.size(),
+            signed_version = p.version().map(|v| v.to_string()),
             "serving agent package"
         ),
         None => tracing::info!(
@@ -69,6 +70,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
             "no agent package; /download/fm-agent.deb returns 404"
         ),
     }
+    state.presence.agent_update = package.as_ref().and_then(|p| p.update_offer());
     state.package = package.clone();
     let mut web_state = WebState::new(pool, state.store.clone(), state.registry.clone());
     web_state.package = package;

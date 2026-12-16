@@ -559,7 +559,7 @@ dependencies = [
 
 [[package]]
 name = "fm-agent"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "fm-proto",
@@ -584,7 +584,7 @@ dependencies = [
 
 [[package]]
 name = "fm-proto"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -594,7 +594,7 @@ dependencies = [
 
 [[package]]
 name = "fm-server"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "argon2",
@@ -2816,6 +2816,8 @@ name = "xtask"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "fm-proto",
+ "ring",
  "sqlx",
  "tokio",
 ]

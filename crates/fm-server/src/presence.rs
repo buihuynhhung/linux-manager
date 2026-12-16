@@ -93,6 +93,8 @@ pub struct PresenceConfig {
     pub timeout: Duration,
     pub hello_timeout: Duration,
     pub heartbeat_interval: HeartbeatInterval,
+    /// Gói agent đã ký mà server đang phát; gửi trong `welcome`.
+    pub agent_update: Option<fm_proto::AgentUpdate>,
 }
 
 impl Default for PresenceConfig {
@@ -101,6 +103,7 @@ impl Default for PresenceConfig {
             timeout: PRESENCE_TIMEOUT,
             hello_timeout: HELLO_TIMEOUT,
             heartbeat_interval: HeartbeatInterval::DEFAULT,
+            agent_update: None,
         }
     }
 }
@@ -232,6 +235,7 @@ pub async fn run_session<T: Transport, S: StateStore>(
         server_time: crate::unix_now(),
         heartbeat_interval_s: cfg.heartbeat_interval,
         want_inventory,
+        agent_update: cfg.agent_update,
     }));
     if transport.send(&welcome).await.is_err() {
         return SessionEnd::Closed;

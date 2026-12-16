@@ -13,6 +13,7 @@ pub mod enroll;
 mod error;
 pub mod hex;
 pub mod server;
+pub mod update;
 
 use serde::{Deserialize, Serialize};
 
@@ -24,6 +25,7 @@ pub use bounded::{CpuPct, DelayMin, HeartbeatInterval, LogText, NotifyMessage};
 pub use enroll::{EnrollRequest, EnrollResponse, EnrollToken, Fingerprint, Hostname, TokenSecret};
 pub use error::ProtoError;
 pub use server::{Action, Command, PowerParams, ServerMessage, UpdateMode, UpdateParams, Welcome};
+pub use update::{AgentUpdate, AgentVersion, PackageHash, SignedManifest};
 pub use uuid::Uuid;
 
 /// Phiên bản giao thức hiện tại, gửi trong trường `v` của mọi khung.

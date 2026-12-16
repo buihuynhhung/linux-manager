@@ -1,7 +1,20 @@
-﻿//! `cargo xtask dev-db`: tạo lại `target/dev.db` từ migration của fm-server.
+﻿//! Việc phụ trợ cho dev:
 //!
-//! Macro `sqlx::query!` đọc `DATABASE_URL` trong `.env` (trỏ tới file này) để
-//! kiểm tra SQL lúc biên dịch. Chạy lại lệnh này mỗi khi thêm migration.
+//! ```text
+//! cargo xtask dev-db
+//!     tạo lại target/dev.db từ migration của fm-server. Macro sqlx::query! đọc
+//!     DATABASE_URL trong .env (trỏ tới file này) để kiểm tra SQL lúc biên dịch.
+//!     Chạy lại mỗi khi thêm migration.
+//! cargo xtask update-keygen --key <file>
+//!     tạo khóa ký gói agent (ed25519): khóa riêng ghi vào <file> (quyền 0600,
+//!     không ghi đè), khóa công khai ghi vào deploy/agent-update.pub.
+//! cargo xtask sign --key <file> [--version X.Y.Z] [--out <thư mục>] <gói.deb>
+//!     ký gói: ghi <gói.deb>.sig, hoặc với --out chép gói thành
+//!     <thư mục>/fm-agent.deb kèm fm-agent.deb.sig (để mount vào /dist của
+//!     server). Phiên bản lấy từ `dpkg-deb -f <gói> Version` nếu không chỉ rõ.
+//! ```
+
+mod sign;
 
 use std::path::Path;
 
@@ -13,9 +26,15 @@ const DEV_DB: &str = "target/dev.db";
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> anyhow::Result<()> {
-    match std::env::args().nth(1).as_deref() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
         Some("dev-db") => dev_db().await,
-        _ => bail!("usage: cargo xtask dev-db"),
+        Some("update-keygen") => sign::keygen(&args[1..]),
+        Some("sign") => sign::sign(&args[1..]),
+        _ => bail!(
+            "usage:\n  cargo xtask dev-db\n  cargo xtask update-keygen --key <file>\n  \
+             cargo xtask sign --key <file> [--version X.Y.Z] [--out <dir>] <package.deb>"
+        ),
     }
 }
 

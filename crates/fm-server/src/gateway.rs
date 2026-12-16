@@ -99,6 +99,12 @@ pub fn router(state: AppState) -> Router {
                 agent_package::sha256_response(s.package.as_deref())
             }),
         )
+        .route(
+            agent_package::SIG_PATH,
+            get(|State(s): State<AppState>| async move {
+                agent_package::sig_response(s.package.as_deref())
+            }),
+        )
         // Cho `fm-server healthcheck` (healthcheck của Docker Compose).
         .route("/healthz", get(|| async { "ok" }))
         .with_state(state)
