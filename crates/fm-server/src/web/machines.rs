@@ -78,6 +78,11 @@ fn fmt_uptime(secs: i64) -> String {
     }
 }
 
+/// Đĩa dùng quá mức này (%) thì máy cần chú ý.
+pub const DISK_WARN_PCT: u64 = 90;
+/// Offline quá chừng này thì máy cần chú ý (máy ở xa lâu không nối VPN).
+pub const STALE_SECS: i64 = 7 * 86_400;
+
 /// Một dòng trong danh sách máy.
 #[derive(Debug, Clone)]
 pub struct MachineRow {
@@ -85,28 +90,125 @@ pub struct MachineRow {
     pub hostname: String,
     pub online: bool,
     pub last_seen: Option<TimeView>,
+    pub last_seen_ts: Option<i64>,
     pub os: String,
     pub has_inventory: bool,
     pub updates: i64,
     pub security: i64,
     pub reboot: bool,
     pub tags: Vec<String>,
+    pub ips: Vec<String>,
+    /// Phần trăm dùng của đĩa đầy nhất (theo heartbeat gần nhất).
+    pub disk_pct: Option<u64>,
+    /// Agent cũ hơn bản đã ký mà server đang phát.
+    pub agent_outdated: bool,
+    /// Offline quá [`STALE_SECS`].
+    pub stale: bool,
 }
 
-/// Bộ lọc danh sách máy (`?status=online|offline&tag=…`). Giá trị lạ hoặc quá
-/// dài bị bỏ qua (coi như không lọc).
+impl MachineRow {
+    pub fn disk_warn(&self) -> bool {
+        self.disk_pct.is_some_and(|p| p >= DISK_WARN_PCT)
+    }
+
+    /// Có bản vá bảo mật, cần khởi động lại, đĩa gần đầy, agent cũ hoặc
+    /// offline lâu.
+    pub fn needs_attention(&self) -> bool {
+        self.security > 0 || self.reboot || self.disk_warn() || self.agent_outdated || self.stale
+    }
+}
+
+/// Bộ lọc danh sách máy (`?status=online|offline&tag=…&need=…&q=…&sort=…`).
+/// Giá trị lạ hoặc quá dài bị bỏ qua (coi như không lọc).
 #[derive(Debug, Default, Deserialize)]
 pub struct ListQuery {
     #[serde(default)]
     status: String,
     #[serde(default)]
     tag: String,
+    #[serde(default)]
+    need: String,
+    #[serde(default)]
+    q: String,
+    #[serde(default)]
+    sort: String,
 }
+
+/// Lọc nhanh theo việc cần làm.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Need {
+    Security,
+    Reboot,
+    Attention,
+}
+
+impl Need {
+    fn parse(s: &str) -> Option<Self> {
+        match s {
+            "security" => Some(Self::Security),
+            "reboot" => Some(Self::Reboot),
+            "attention" => Some(Self::Attention),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Security => "security",
+            Self::Reboot => "reboot",
+            Self::Attention => "attention",
+        }
+    }
+}
+
+/// Thứ tự danh sách máy.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Sort {
+    #[default]
+    Name,
+    /// Liên lạc gần nhất trước (online đứng đầu).
+    Seen,
+    /// Nhiều bản cập nhật (bảo mật trước) đứng đầu.
+    Updates,
+}
+
+impl Sort {
+    fn parse(s: &str) -> Self {
+        match s {
+            "seen" => Self::Seen,
+            "updates" => Self::Updates,
+            _ => Self::Name,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Name => "name",
+            Self::Seen => "seen",
+            Self::Updates => "updates",
+        }
+    }
+
+    fn apply(self, rows: &mut [MachineRow]) {
+        match self {
+            // SQL đã sắp theo tên.
+            Self::Name => {}
+            Self::Seen => rows.sort_by_key(|r| std::cmp::Reverse((r.online, r.last_seen_ts))),
+            Self::Updates => rows.sort_by_key(|r| std::cmp::Reverse((r.security, r.updates))),
+        }
+    }
+}
+
+/// Ô tìm theo tên máy hoặc IP: tối đa 100 ký tự, so không phân biệt hoa thường.
+const SEARCH_MAX_CHARS: usize = 100;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Filter {
     pub online: Option<bool>,
     pub tag: Option<String>,
+    pub need: Option<Need>,
+    /// Chuỗi tìm (đã bỏ khoảng trắng hai đầu, chữ thường).
+    pub q: Option<String>,
 }
 
 impl Filter {
@@ -117,7 +219,14 @@ impl Filter {
             _ => None,
         };
         let tag = crate::tags::normalize(&q.tag).ok().flatten();
-        Self { online, tag }
+        let search: String = q.q.trim().chars().take(SEARCH_MAX_CHARS).collect();
+        let search = search.to_lowercase();
+        Self {
+            online,
+            tag,
+            need: Need::parse(&q.need),
+            q: (!search.is_empty()).then_some(search),
+        }
     }
 
     pub fn status(&self) -> &'static str {
@@ -128,8 +237,41 @@ impl Filter {
         }
     }
 
-    /// Chuỗi truy vấn (kèm `?`, hoặc rỗng) để giữ bộ lọc trong đường dẫn.
-    pub fn query_string(&self) -> String {
+    pub fn need_str(&self) -> &'static str {
+        self.need.map_or("", Need::as_str)
+    }
+
+    /// Dòng có khớp bộ lọc không. Trạng thái và tag đã lọc trong SQL; kiểm
+    /// lại ở đây để danh sách (lọc ở Rust trên toàn bộ máy) cũng đúng.
+    pub fn matches(&self, row: &MachineRow) -> bool {
+        if self.online.is_some_and(|o| o != row.online) {
+            return false;
+        }
+        if let Some(tag) = &self.tag
+            && !row.tags.iter().any(|t| t == tag)
+        {
+            return false;
+        }
+        let need_ok = match self.need {
+            None => true,
+            Some(Need::Security) => row.security > 0,
+            Some(Need::Reboot) => row.reboot,
+            Some(Need::Attention) => row.needs_attention(),
+        };
+        if !need_ok {
+            return false;
+        }
+        match &self.q {
+            None => true,
+            Some(q) => {
+                row.hostname.to_lowercase().contains(q.as_str())
+                    || row.ips.iter().any(|ip| ip.contains(q.as_str()))
+            }
+        }
+    }
+
+    /// Các cặp `khóa=giá trị` của bộ lọc (đã mã hóa URL).
+    fn parts(&self) -> Vec<String> {
         let mut parts = Vec::new();
         if self.online.is_some() {
             parts.push(format!("status={}", self.status()));
@@ -137,10 +279,54 @@ impl Filter {
         if let Some(tag) = &self.tag {
             parts.push(format!("tag={}", percent_encode(tag)));
         }
+        if let Some(need) = self.need {
+            parts.push(format!("need={}", need.as_str()));
+        }
+        if let Some(q) = &self.q {
+            parts.push(format!("q={}", percent_encode(q)));
+        }
+        parts
+    }
+
+    /// Chuỗi truy vấn (kèm `?`, hoặc rỗng) để giữ bộ lọc trong đường dẫn.
+    pub fn query_string(&self) -> String {
+        let parts = self.parts();
         if parts.is_empty() {
             String::new()
         } else {
             format!("?{}", parts.join("&"))
+        }
+    }
+
+    /// Tiền tố để thêm `sort=…`: `?` hoặc `?status=online&`.
+    pub fn sort_prefix(&self) -> String {
+        let mut s = String::from("?");
+        for p in self.parts() {
+            s.push_str(&p);
+            s.push('&');
+        }
+        s
+    }
+}
+
+/// Số máy theo từng nhóm, cho các thẻ tóm tắt đầu trang.
+#[derive(Debug, Clone, Default)]
+pub struct Summary {
+    pub total: usize,
+    pub online: usize,
+    pub security: usize,
+    pub reboot: usize,
+    pub attention: usize,
+}
+
+impl Summary {
+    fn of(rows: &[MachineRow]) -> Self {
+        Self {
+            total: rows.len(),
+            online: rows.iter().filter(|r| r.online).count(),
+            security: rows.iter().filter(|r| r.security > 0).count(),
+            reboot: rows.iter().filter(|r| r.reboot).count(),
+            attention: rows.iter().filter(|r| r.needs_attention()).count(),
         }
     }
 }
@@ -161,13 +347,17 @@ pub(crate) fn percent_encode(s: &str) -> String {
 #[derive(Template)]
 #[template(path = "machines.html")]
 struct ListTpl {
-    user: String,
+    user: super::session::Nav,
     rows: Vec<MachineRow>,
     online_count: usize,
-    total: i64,
+    summary: Summary,
     all_tags: Vec<String>,
     filter_status: &'static str,
     filter_tag: String,
+    filter_need: &'static str,
+    filter_q: String,
+    sort: &'static str,
+    sort_prefix: String,
     filtered: bool,
     qs: String,
     is_admin: bool,
@@ -196,11 +386,14 @@ async fn query_rows(
     let online = filter.online.map(i64::from);
     let tag = filter.tag.as_deref();
     let rows = sqlx::query!(
-        r#"SELECT m.id AS "id!", m.hostname, m.online, m.last_seen, m.tags,
+        r#"SELECT m.id AS "id!", m.hostname, m.online, m.last_seen, m.tags, m.agent_version,
                   json_extract(i.os_json, '$.pretty_name') AS "os?: String",
                   i.updates_count AS "updates?", i.security_updates AS "security?",
-                  i.reboot_required AS "reboot?"
-           FROM machines m LEFT JOIN inventory i ON i.machine_id = m.id
+                  i.reboot_required AS "reboot?",
+                  s.disk_json AS "disk_json?", s.ips_json AS "ips_json?"
+           FROM machines m
+           LEFT JOIN inventory i ON i.machine_id = m.id
+           LEFT JOIN machine_state s ON s.machine_id = m.id
            WHERE m.cert_fingerprint IS NOT NULL AND (? IS NULL OR m.id = ?)
              AND (? IS NULL OR m.online = ?)
              AND (? IS NULL OR EXISTS (SELECT 1 FROM json_each(m.tags) t WHERE t.value = ?))
@@ -214,20 +407,50 @@ async fn query_rows(
     )
     .fetch_all(&state.pool)
     .await?;
+    let latest = state.package.as_ref().and_then(|p| p.version());
+    let now = unix_now();
     Ok(rows
         .into_iter()
-        .map(|r| MachineRow {
-            id: r.id,
-            hostname: r.hostname,
-            online: r.online != 0,
-            last_seen: r.last_seen.and_then(time_view),
-            has_inventory: r.updates.is_some(),
-            os: r.os.unwrap_or_default(),
-            updates: r.updates.unwrap_or(0),
-            security: r.security.unwrap_or(0),
-            reboot: r.reboot.unwrap_or(0) != 0,
-            tags: crate::tags::from_json(r.id, &r.tags),
+        .map(|r| {
+            let online = r.online != 0;
+            let disks: Vec<DiskUsage> = r
+                .disk_json
+                .as_deref()
+                .and_then(|j| parse_json(r.id, "disk_json", j))
+                .unwrap_or_default();
+            let ips: Vec<IpAddr> = r
+                .ips_json
+                .as_deref()
+                .and_then(|j| parse_json(r.id, "ips_json", j))
+                .unwrap_or_default();
+            let agent_outdated = match (&latest, r.agent_version.as_deref()) {
+                (Some(latest), Some(v)) => v
+                    .parse::<fm_proto::AgentVersion>()
+                    .is_ok_and(|v| v < *latest),
+                _ => false,
+            };
+            MachineRow {
+                id: r.id,
+                hostname: r.hostname,
+                online,
+                last_seen: r.last_seen.and_then(time_view),
+                last_seen_ts: r.last_seen,
+                has_inventory: r.updates.is_some(),
+                os: r.os.unwrap_or_default(),
+                updates: r.updates.unwrap_or(0),
+                security: r.security.unwrap_or(0),
+                reboot: r.reboot.unwrap_or(0) != 0,
+                tags: crate::tags::from_json(r.id, &r.tags),
+                ips: ips.iter().map(ToString::to_string).collect(),
+                disk_pct: disks
+                    .iter()
+                    .filter_map(|d| d.used.saturating_mul(100).checked_div(d.total))
+                    .max(),
+                agent_outdated,
+                stale: !online && r.last_seen.is_some_and(|t| now - t > STALE_SECS),
+            }
         })
+        .filter(|row| filter.matches(row))
         .collect())
 }
 
@@ -254,28 +477,34 @@ pub async fn list(
     Query(q): Query<ListQuery>,
 ) -> Response {
     let filter = Filter::from_query(&q);
+    let sort = Sort::parse(&q.sort);
     let load = async {
-        let rows = query_rows(&state, None, &filter).await?;
-        let total =
-            sqlx::query_scalar!("SELECT COUNT(*) FROM machines WHERE cert_fingerprint IS NOT NULL")
-                .fetch_one(&state.pool)
-                .await?;
+        let all = query_rows(&state, None, &Filter::default()).await?;
         let tags = all_tags(&state).await?;
-        Ok::<_, sqlx::Error>((rows, total, tags))
+        Ok::<_, sqlx::Error>((all, tags))
     };
     match load.await {
-        Ok((rows, total, all_tags)) => render(ListTpl {
-            is_admin: user.is_admin(),
-            user: user.username,
-            online_count: rows.iter().filter(|r| r.online).count(),
-            rows,
-            total,
-            all_tags,
-            filter_status: filter.status(),
-            filtered: filter != Filter::default(),
-            qs: filter.query_string(),
-            filter_tag: filter.tag.unwrap_or_default(),
-        }),
+        Ok((all, all_tags)) => {
+            let summary = Summary::of(&all);
+            let mut rows: Vec<MachineRow> = all.into_iter().filter(|r| filter.matches(r)).collect();
+            sort.apply(&mut rows);
+            render(ListTpl {
+                is_admin: user.is_admin(),
+                user: user.nav(),
+                online_count: rows.iter().filter(|r| r.online).count(),
+                rows,
+                summary,
+                all_tags,
+                filter_status: filter.status(),
+                filter_need: filter.need_str(),
+                filtered: filter != Filter::default(),
+                qs: filter.query_string(),
+                sort_prefix: filter.sort_prefix(),
+                sort: sort.as_str(),
+                filter_q: filter.q.clone().unwrap_or_default(),
+                filter_tag: filter.tag.unwrap_or_default(),
+            })
+        }
         Err(err) => internal_error(err),
     }
 }
@@ -366,7 +595,7 @@ struct PackagesTpl {
 #[derive(Template)]
 #[template(path = "machine.html")]
 struct DetailTpl {
-    user: String,
+    user: super::session::Nav,
     is_admin: bool,
     hostname: String,
     agent_version: String,
@@ -390,7 +619,7 @@ fn parse_json<T: serde::de::DeserializeOwned>(id: i64, what: &str, json: &str) -
     }
 }
 
-async fn query_status(state: &WebState, id: i64) -> sqlx::Result<Option<StatusView>> {
+pub(crate) async fn query_status(state: &WebState, id: i64) -> sqlx::Result<Option<StatusView>> {
     let row = sqlx::query!(
         "SELECT online, last_seen FROM machines WHERE id = ? AND cert_fingerprint IS NOT NULL",
         id
@@ -471,6 +700,11 @@ pub async fn packages(
     Path(id): Path<i64>,
     Query(query): Query<PackageQuery>,
 ) -> Response {
+    match query_status(&state, id).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return StatusCode::NOT_FOUND.into_response(),
+        Err(err) => return internal_error(err),
+    }
     match query_packages(&state, id, &query.q).await {
         Ok(tpl) => render(tpl),
         Err(err) => internal_error(err),
@@ -482,7 +716,7 @@ pub async fn detail(
     State(state): State<WebState>,
     Path(id): Path<i64>,
 ) -> Response {
-    match load_detail(&state, id, user.username.clone(), user.is_admin()).await {
+    match load_detail(&state, id, user.nav(), user.is_admin()).await {
         Ok(Some(tpl)) => render(tpl),
         Ok(None) => (StatusCode::NOT_FOUND, Html("Không có máy này.")).into_response(),
         Err(err) => internal_error(err),
@@ -492,7 +726,7 @@ pub async fn detail(
 async fn load_detail(
     state: &WebState,
     id: i64,
-    user: String,
+    user: super::session::Nav,
     is_admin: bool,
 ) -> anyhow::Result<Option<DetailTpl>> {
     let Some(m) = sqlx::query!(
@@ -619,6 +853,67 @@ pub async fn set_tags(
             Redirect::to(&back).into_response()
         }
         Ok(false) => (StatusCode::NOT_FOUND, Html("Không có máy này.")).into_response(),
+        Err(err) => internal_error(err),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct RevokeForm {
+    #[serde(default)]
+    confirm: String,
+}
+
+#[derive(Template)]
+#[template(path = "revoke_confirm.html")]
+struct RevokeConfirmTpl {
+    user: super::session::Nav,
+    machine_id: i64,
+    hostname: String,
+}
+
+/// Thu hồi máy (chỉ admin, xác nhận lần hai): agent bị ngắt và không nối lại
+/// được; ghi `machine.revoke` vào audit.
+pub async fn revoke(
+    user: AuthUser,
+    State(state): State<WebState>,
+    Path(id): Path<i64>,
+    Form(form): Form<RevokeForm>,
+) -> Response {
+    let back = format!("/machines/{id}");
+    if !user.is_admin() {
+        return super::commands::error_page(
+            StatusCode::FORBIDDEN,
+            &user,
+            "Không thu hồi được máy",
+            "Tài khoản này chỉ được xem, không được thu hồi máy.",
+            back,
+        );
+    }
+    if form.confirm != "1" {
+        let hostname = match sqlx::query_scalar!(
+            "SELECT hostname FROM machines WHERE id = ? AND cert_fingerprint IS NOT NULL",
+            id
+        )
+        .fetch_optional(&state.pool)
+        .await
+        {
+            Ok(Some(h)) => h,
+            Ok(None) => return (StatusCode::NOT_FOUND, Html("Không có máy này.")).into_response(),
+            Err(err) => return internal_error(err),
+        };
+        return render(RevokeConfirmTpl {
+            user: user.nav(),
+            machine_id: id,
+            hostname,
+        });
+    }
+    match crate::revoke::revoke(&state.pool, id, Actor::User(user.id), unix_now()).await {
+        Ok(Some(_)) => {
+            state.registry.disconnect(id);
+            state.store.notify(id);
+            Redirect::to("/").into_response()
+        }
+        Ok(None) => (StatusCode::NOT_FOUND, Html("Không có máy này.")).into_response(),
         Err(err) => internal_error(err),
     }
 }

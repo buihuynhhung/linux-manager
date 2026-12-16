@@ -163,6 +163,11 @@ pub async fn recent(
     State(state): State<WebState>,
     Path(id): Path<i64>,
 ) -> Response {
+    match super::machines::query_status(&state, id).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return StatusCode::NOT_FOUND.into_response(),
+        Err(err) => return internal_error(err),
+    }
     match recent_tpl(&state, id).await {
         Ok(tpl) => render(tpl),
         Err(err) => internal_error(err),
@@ -177,7 +182,7 @@ pub struct HistoryQuery {
 #[derive(Template)]
 #[template(path = "history.html")]
 struct HistoryTpl {
-    user: String,
+    user: super::session::Nav,
     machine: Option<(i64, String)>,
     commands: Vec<CommandView>,
     limit: i64,
@@ -205,7 +210,7 @@ pub async fn history(
         }
     };
     render(HistoryTpl {
-        user: user.username,
+        user: user.nav(),
         machine,
         commands,
         limit: HISTORY_LIMIT,
@@ -215,7 +220,7 @@ pub async fn history(
 #[derive(Template)]
 #[template(path = "command.html")]
 struct CommandTpl {
-    user: String,
+    user: super::session::Nav,
     cmd: CommandView,
     message: String,
     log: Option<String>,
@@ -268,7 +273,7 @@ pub async fn command_detail(
         row.exit_code,
     );
     render(CommandTpl {
-        user: user.username,
+        user: user.nav(),
         cmd,
         message,
         log: row.log,
@@ -329,7 +334,7 @@ fn parse_form(f: &CommandForm) -> Result<Action, String> {
 #[derive(Template)]
 #[template(path = "confirm.html")]
 struct ConfirmTpl {
-    user: String,
+    user: super::session::Nav,
     machine_id: i64,
     online: bool,
     action: &'static str,
@@ -342,7 +347,7 @@ struct ConfirmTpl {
 #[derive(Template)]
 #[template(path = "message.html")]
 struct MessageTpl {
-    user: String,
+    user: super::session::Nav,
     title: String,
     text: String,
     back: String,
@@ -361,7 +366,7 @@ pub(crate) fn error_page(
     back: String,
 ) -> Response {
     let mut resp = render(MessageTpl {
-        user: user.username.clone(),
+        user: user.nav(),
         title: title.to_owned(),
         text: text.to_owned(),
         back,
@@ -410,7 +415,7 @@ pub async fn create(
             _ => ("shutdown", "Tắt"),
         };
         return render(ConfirmTpl {
-            user: user.username,
+            user: user.nav(),
             machine_id: id,
             online: machine.online != 0,
             action: name,
@@ -452,7 +457,7 @@ pub struct BulkMachine {
 #[derive(Template)]
 #[template(path = "bulk_confirm.html")]
 struct BulkConfirmTpl {
-    user: String,
+    user: super::session::Nav,
     title: String,
     machines: Vec<BulkMachine>,
     offline: usize,
@@ -574,7 +579,7 @@ pub async fn bulk(
         };
         machines.sort_by_key(|m| m.hostname.to_lowercase());
         return render(BulkConfirmTpl {
-            user: user.username,
+            user: user.nav(),
             title: format!(
                 "{} trên {} máy?",
                 describe(&name, params.as_deref()),
@@ -629,7 +634,7 @@ pub struct AuditView {
 #[derive(Template)]
 #[template(path = "audit.html")]
 struct AuditTpl {
-    user: String,
+    user: super::session::Nav,
     entries: Vec<AuditView>,
     limit: i64,
 }
@@ -648,7 +653,7 @@ pub async fn audit(user: AuthUser, State(state): State<WebState>) -> Response {
         Err(err) => return internal_error(err),
     };
     render(AuditTpl {
-        user: user.username,
+        user: user.nav(),
         entries: rows
             .into_iter()
             .map(|r| AuditView {

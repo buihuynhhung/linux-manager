@@ -125,6 +125,10 @@ type Connections = HashMap<i64, Conn>;
 pub struct Registry {
     inner: Arc<Mutex<Connections>>,
     next_conn: Arc<AtomicU64>,
+    /// Giữ trong lúc đổi online/offline (đăng ký + ghi DB) để hai phiên của
+    /// cùng máy không ghi chéo nhau: phiên cũ vừa hết hạn đúng lúc agent nối
+    /// lại không được ghi `online = 0` sau khi phiên mới đã ghi `online = 1`.
+    transition: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Registry {
@@ -242,8 +246,11 @@ pub async fn run_session<T: Transport, S: StateStore>(
     }
 
     // 3. Online.
+    let transition = registry.transition.clone().lock_owned().await;
     let (conn, mut replaced, kick) = registry.register(machine_id);
-    if let Err(err) = store.online(machine_id, &hello).await {
+    let marked = store.online(machine_id, &hello).await;
+    drop(transition);
+    if let Err(err) = marked {
         tracing::error!(machine_id, error = %err, "cannot mark machine online");
         let end = SessionEnd::Internal(err.to_string());
         return finish(machine_id, conn, transport, store, registry, end).await;
@@ -383,12 +390,15 @@ async fn finish<T: Transport, S: StateStore>(
     end: SessionEnd,
 ) -> SessionEnd {
     // Bị thay thế thì kết nối mới đang giữ trạng thái online; không đụng vào.
+    let transition = registry.transition.clone().lock_owned().await;
     if registry.unregister(machine_id, conn) {
         if let Err(err) = store.offline(machine_id).await {
             tracing::error!(machine_id, error = %err, "cannot mark machine offline");
         }
+        drop(transition);
         tracing::info!(machine_id, reason = ?end, "machine offline");
     } else {
+        drop(transition);
         tracing::info!(machine_id, reason = ?end, "connection replaced");
     }
     if end != SessionEnd::Closed {

@@ -808,6 +808,17 @@ async fn machine_list_and_detail_show_state_and_inventory() {
         get(&web, "/machines/9999", Some(&full)).await.status,
         StatusCode::NOT_FOUND
     );
+    for path in ["packages", "commands"] {
+        assert_eq!(
+            get(&web, &format!("/machines/{revoked}/{path}"), Some(&full))
+                .await
+                .status,
+            StatusCode::NOT_FOUND,
+            "{path} of a revoked machine"
+        );
+    }
+    // Admin thấy mục Người dùng trên menu.
+    assert!(d2.body.contains(r#"href="/users""#));
 
     // Partial dùng khi có sự kiện SSE.
     let row = get(&web, &format!("/machines/{ws1}/row"), Some(&full)).await;
@@ -1206,6 +1217,8 @@ async fn install_page_shows_download_commands_and_checksum() {
     ));
     state.package = Some(pkg.clone());
     state.agent_address = "fm.cba-ops:8443".into();
+    let ca_fp = fm_proto::Fingerprint::from_bytes([7; 32]);
+    state.agent_ca = Some(ca_fp);
     let temp_password = auth::ensure_first_admin(&pool, &state.hashing, unix_now())
         .await
         .unwrap()
@@ -1231,6 +1244,59 @@ async fn install_page_shows_download_commands_and_checksum() {
     assert!(page.body.contains("sha256sum -c"));
     assert!(page.body.contains("--server fm.cba-ops:8443"));
     assert!(page.body.contains("--cacert /etc/fm-agent/ca.crt"));
+
+    // Tạo token trên web: hiện một lần trong lệnh enroll, chỉ lưu hash, có audit.
+    assert!(page.body.contains(r#"action="/install/token""#));
+    let r = post(&web, "/install/token", Some(&full), &[]).await;
+    assert_eq!(r.status, StatusCode::OK);
+    let token_line = r
+        .body
+        .lines()
+        .find(|l| l.contains("fm-agent enroll"))
+        .unwrap()
+        .to_owned();
+    let token: fm_proto::EnrollToken = token_line
+        .rsplit("--token ")
+        .next()
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert_eq!(token.ca_fingerprint, ca_fp);
+    let stored = sqlx::query_scalar!("SELECT COUNT(*) FROM enroll_tokens WHERE used_by IS NULL")
+        .fetch_one(&web.pool)
+        .await
+        .unwrap();
+    assert_eq!(stored, 1);
+    let secret_hex = token.to_string();
+    let secret_hex = secret_hex.split('.').next().unwrap();
+    let hashes = sqlx::query_scalar!(r#"SELECT token_hash AS "h!" FROM enroll_tokens"#)
+        .fetch_all(&web.pool)
+        .await
+        .unwrap();
+    assert!(
+        !hashes.iter().any(|h| h == secret_hex),
+        "only the hash is stored"
+    );
+    let audit = sqlx::query_scalar!(
+        "SELECT COUNT(*) FROM audit_log WHERE action = 'enroll_token.create' AND user_id IS NOT NULL"
+    )
+    .fetch_one(&web.pool)
+    .await
+    .unwrap();
+    assert_eq!(audit, 1);
+    let page = get(&web, "/install", Some(&full)).await;
+    assert!(!page.body.contains(secret_hex), "token is shown only once");
+
+    // Viewer không tạo được token và không thấy nút.
+    sqlx::query!("UPDATE users SET role = 'viewer'")
+        .execute(&web.pool)
+        .await
+        .unwrap();
+    let page = get(&web, "/install", Some(&full)).await;
+    assert!(!page.body.contains(r#"action="/install/token""#));
+    let r = post(&web, "/install/token", Some(&full), &[]).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
 
     // Server không có gói: trang báo, không có lệnh tải.
     let web2 = start().await;
@@ -1733,6 +1799,7 @@ async fn admin_manages_users_and_viewers_only_see() {
     let list = get(&web, "/", Some(&full)).await;
     assert_eq!(list.status, StatusCode::OK);
     assert!(list.body.contains("ws-01"));
+    assert!(!list.body.contains(r#"href="/users""#), "menu hides /users");
     assert!(!list.body.contains("Thao tác hàng loạt"));
     assert!(!list.body.contains(r#"name="machine""#));
     let row = get(&web, &format!("/machines/{ws}/row"), Some(&full)).await;
@@ -1776,4 +1843,203 @@ async fn users_last_admin_guard(pool: &SqlitePool, admin: i64) -> bool {
         fm_server::users::set_role(pool, admin, fm_server::users::Role::Viewer, other, 0).await,
         Err(fm_server::users::UserError::LastAdmin)
     )
+}
+
+#[tokio::test]
+async fn admin_revokes_a_machine_after_confirmation() {
+    let web = start().await;
+    let (full, _) = first_login(&web).await;
+    let ws = add_machine(&web, "ws-old").await;
+    let keep = add_machine(&web, "ws-keep").await;
+    let admin = admin_id(&web).await;
+    fm_server::commands::create(
+        &web.pool,
+        &Registry::default(),
+        ws,
+        &fm_proto::Action::Refresh,
+        fm_server::audit::Actor::User(admin),
+        unix_now(),
+    )
+    .await
+    .unwrap();
+
+    let d = get(&web, &format!("/machines/{ws}"), Some(&full)).await;
+    assert!(
+        d.body
+            .contains(&format!(r#"action="/machines/{ws}/revoke""#))
+    );
+
+    // Lần đầu chỉ là trang xác nhận.
+    let r = post(&web, &format!("/machines/{ws}/revoke"), Some(&full), &[]).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert!(r.body.contains("Thu hồi máy ws-old?"));
+    let fp = sqlx::query_scalar!("SELECT cert_fingerprint FROM machines WHERE id = ?", ws)
+        .fetch_one(&web.pool)
+        .await
+        .unwrap();
+    assert!(fp.is_some());
+
+    let r = post(
+        &web,
+        &format!("/machines/{ws}/revoke"),
+        Some(&full),
+        &[("confirm", "1")],
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER);
+    let fp = sqlx::query_scalar!("SELECT cert_fingerprint FROM machines WHERE id = ?", ws)
+        .fetch_one(&web.pool)
+        .await
+        .unwrap();
+    assert!(fp.is_none());
+    let pending = sqlx::query_scalar!(
+        "SELECT COUNT(*) FROM commands WHERE machine_id = ? AND status = 'pending'",
+        ws
+    )
+    .fetch_one(&web.pool)
+    .await
+    .unwrap();
+    assert_eq!(pending, 0, "queued commands are expired");
+    let audit = sqlx::query_scalar!(
+        "SELECT COUNT(*) FROM audit_log WHERE action = 'machine.revoke' AND user_id = ?",
+        admin
+    )
+    .fetch_one(&web.pool)
+    .await
+    .unwrap();
+    assert_eq!(audit, 1);
+    let list = get(&web, "/", Some(&full)).await;
+    assert!(!list.body.contains("ws-old") && list.body.contains("ws-keep"));
+    // Thu hồi lần nữa: không có máy.
+    let r = post(
+        &web,
+        &format!("/machines/{ws}/revoke"),
+        Some(&full),
+        &[("confirm", "1")],
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+
+    // Viewer bị từ chối.
+    sqlx::query!("UPDATE users SET role = 'viewer'")
+        .execute(&web.pool)
+        .await
+        .unwrap();
+    let r = post(
+        &web,
+        &format!("/machines/{keep}/revoke"),
+        Some(&full),
+        &[("confirm", "1")],
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+}
+
+/// Hàng `<tr data-machine=…>` của máy `id` có trong trang không.
+fn has_row(body: &str, id: i64) -> bool {
+    body.contains(&format!(r#"<tr data-machine="{id}""#))
+}
+
+fn heartbeat_with(disk_used: u64, ip: &str) -> Heartbeat {
+    Heartbeat {
+        cpu_pct: CpuPct::new(5.0).unwrap(),
+        mem_used: 1,
+        mem_total: 2,
+        disks: vec![DiskUsage {
+            mount: "/".into(),
+            total: 100,
+            used: disk_used,
+        }],
+        uptime_s: 60,
+        ips: vec![ip.parse().unwrap()],
+        logged_users: vec![],
+    }
+}
+
+#[tokio::test]
+async fn summary_cards_search_sort_and_attention_filter() {
+    let web = start().await;
+    let (full, _) = first_login(&web).await;
+
+    // a: online, đĩa 95%, có bản vá bảo mật và cần khởi động lại.
+    let a = add_machine(&web, "ws-a").await;
+    web.store.online(a, &hello("ws-a")).await.unwrap();
+    web.store
+        .heartbeat(a, &heartbeat_with(95, "10.8.0.21"))
+        .await
+        .unwrap();
+    web.store.inventory(a, &sample_inventory()).await.unwrap();
+    // b: online, không có gì cần làm.
+    let b = add_machine(&web, "ws-b").await;
+    web.store.online(b, &hello("ws-b")).await.unwrap();
+    web.store
+        .heartbeat(b, &heartbeat_with(10, "192.168.5.7"))
+        .await
+        .unwrap();
+    // c: offline đã 10 ngày.
+    let c = add_machine(&web, "ws-c").await;
+    let old = unix_now() - 10 * 86_400;
+    sqlx::query!("UPDATE machines SET last_seen = ? WHERE id = ?", old, c)
+        .execute(&web.pool)
+        .await
+        .unwrap();
+
+    let list = get(&web, "/", Some(&full)).await;
+    assert_eq!(list.status, StatusCode::OK);
+    let body = &list.body;
+    assert!(body.contains(r#"<span class="num">3</span><span class="lbl">máy</span>"#));
+    assert!(body.contains(r#"<span class="num">2</span><span class="lbl">online</span>"#));
+    assert!(
+        body.contains(r#"<span class="num">1</span><span class="lbl">có bản vá bảo mật</span>"#)
+    );
+    assert!(body.contains(r#"<span class="num">2</span><span class="lbl">cần chú ý</span>"#));
+    assert!(body.contains("Đĩa 95%"));
+    assert!(body.contains("Offline lâu"));
+    assert!(body.contains("10.8.0.21"));
+
+    let att = get(&web, "/?need=attention", Some(&full)).await;
+    assert!(has_row(&att.body, a) && has_row(&att.body, c) && !has_row(&att.body, b));
+    let sec = get(&web, "/?need=security", Some(&full)).await;
+    assert!(has_row(&sec.body, a) && !has_row(&sec.body, b) && !has_row(&sec.body, c));
+    // Thẻ tóm tắt luôn đếm trên mọi máy, không theo bộ lọc.
+    assert!(
+        sec.body
+            .contains(r#"<span class="num">3</span><span class="lbl">máy</span>"#)
+    );
+
+    // Tìm theo tên (không phân biệt hoa thường) và theo IP.
+    let q = get(&web, "/?q=WS-B", Some(&full)).await;
+    assert!(has_row(&q.body, b) && !has_row(&q.body, a));
+    let q = get(&web, "/?q=10.8.0", Some(&full)).await;
+    assert!(has_row(&q.body, a) && !has_row(&q.body, b));
+    // Dòng tải lại qua SSE mang theo bộ lọc mới.
+    let row = get(
+        &web,
+        &format!("/machines/{b}/row?need=security"),
+        Some(&full),
+    )
+    .await;
+    assert_eq!(row.body.trim(), "");
+
+    // Sắp theo bản cập nhật: a (có bản vá) đứng đầu; liên kết sắp giữ bộ lọc.
+    let sorted = get(&web, "/?status=online&sort=updates", Some(&full)).await;
+    let pa = sorted
+        .body
+        .find(&format!(r#"<tr data-machine="{a}""#))
+        .unwrap();
+    let pb = sorted
+        .body
+        .find(&format!(r#"<tr data-machine="{b}""#))
+        .unwrap();
+    assert!(pa < pb);
+    // askama escape `&` trong thuộc tính; trình duyệt giải mã lại.
+    assert!(["&", "&amp;", "&#38;"].iter().any(|amp| {
+        sorted
+            .body
+            .contains(&format!(r#"href="/?status=online{amp}sort=seen""#))
+    }));
+    // Giá trị lạ bị bỏ qua.
+    let odd = get(&web, "/?need=everything&sort=random", Some(&full)).await;
+    assert_eq!(odd.status, StatusCode::OK);
+    assert!(has_row(&odd.body, a) && has_row(&odd.body, b) && has_row(&odd.body, c));
 }

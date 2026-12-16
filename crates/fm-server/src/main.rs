@@ -75,6 +75,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     let mut web_state = WebState::new(pool, state.store.clone(), state.registry.clone());
     web_state.package = package;
     web_state.agent_address = config.agent_address();
+    web_state.agent_ca = Some(state.ca.fingerprint());
     if let Some(password) =
         auth::ensure_first_admin(&web_state.pool, &web_state.hashing, unix_now()).await?
     {

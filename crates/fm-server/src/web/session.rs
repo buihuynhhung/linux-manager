@@ -171,3 +171,33 @@ impl FromRequestParts<WebState> for AuthUser {
         }
     }
 }
+
+/// Người đang đăng nhập, cho thanh menu của `base.html`: tên (hiện bằng
+/// `{{ user }}`) và vai trò (ẩn mục chỉ admin dùng được). Rỗng ở các trang
+/// đăng nhập.
+#[derive(Debug, Clone, Default)]
+pub struct Nav {
+    pub name: String,
+    pub admin: bool,
+}
+
+impl Nav {
+    pub fn is_empty(&self) -> bool {
+        self.name.is_empty()
+    }
+}
+
+impl std::fmt::Display for Nav {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.name)
+    }
+}
+
+impl AuthUser {
+    pub fn nav(&self) -> Nav {
+        Nav {
+            name: self.username.clone(),
+            admin: self.is_admin(),
+        }
+    }
+}

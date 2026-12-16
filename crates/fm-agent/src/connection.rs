@@ -13,7 +13,7 @@ use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
-use tokio::time::{MissedTickBehavior, interval, sleep, timeout};
+use tokio::time::{Instant, MissedTickBehavior, interval, sleep, sleep_until, timeout};
 use tokio_rustls::TlsConnector;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
@@ -31,6 +31,9 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const WELCOME_TIMEOUT: Duration = Duration::from_secs(30);
 /// Tải gói agent (vài MB) qua LAN/VPN.
 const FETCH_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+/// Không nhận được khung nào từ server trong chừng này chu kỳ heartbeat thì
+/// đóng phiên và nối lại.
+const SILENCE_PERIODS: u32 = 3;
 
 /// Thời gian chờ trước lần kết nối lại: 1, 2, 4, … giây, tối đa 60 giây.
 #[derive(Debug, Clone)]
@@ -242,7 +245,8 @@ where
     )
     .await?;
 
-    let welcome = match timeout(WELCOME_TIMEOUT, recv(&mut ws)).await {
+    let mut last_rx = Instant::now();
+    let welcome = match timeout(WELCOME_TIMEOUT, recv(&mut ws, &mut last_rx)).await {
         Err(_) => bail!("no welcome from server"),
         Ok(Err(err)) => return Err(err),
         Ok(Ok(None)) => bail!("server closed the connection before welcome"),
@@ -268,11 +272,19 @@ where
 
     let mut ticker = interval(period);
     ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    // Server không tự gửi gì định kỳ, nên mỗi heartbeat kèm một WebSocket ping
+    // (server tự đáp pong). Lâu không nhận được gì thì coi kết nối đã chết
+    // (ví dụ VPN rớt im lặng) và nối lại ngay, không chờ TCP báo lỗi.
+    let silence = period * SILENCE_PERIODS;
     let mut collector_alive = true;
     loop {
         tokio::select! {
             _ = ticker.tick() => {
                 send(&mut ws, AgentMessage::Heartbeat(metrics.heartbeat())).await?;
+                ws.send(Message::Ping(Vec::new().into())).await?;
+            }
+            () = sleep_until(last_rx + silence) => {
+                bail!("no data from server for {} s", silence.as_secs());
             }
             changed = latest.changed(), if collector_alive => {
                 if changed.is_err() {
@@ -291,7 +303,7 @@ where
                     let _ = sent.send(());
                 }
             }
-            msg = recv(&mut ws) => match msg? {
+            msg = recv(&mut ws, &mut last_rx) => match msg? {
                 None => return Ok(()),
                 Some(ServerMessage::Welcome(_)) => tracing::debug!("ignoring extra welcome"),
                 Some(ServerMessage::Command(cmd)) => cmds.executor.handle(cmd),
@@ -326,8 +338,12 @@ where
     Ok(())
 }
 
-/// Tin nhắn tiếp theo từ server; `None` khi server đóng kết nối.
-async fn recv<S>(ws: &mut WebSocketStream<S>) -> anyhow::Result<Option<ServerMessage>>
+/// Tin nhắn tiếp theo từ server; `None` khi server đóng kết nối. Mọi khung
+/// nhận được (kể cả pong) cập nhật `last_rx`.
+async fn recv<S>(
+    ws: &mut WebSocketStream<S>,
+    last_rx: &mut Instant,
+) -> anyhow::Result<Option<ServerMessage>>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
@@ -336,6 +352,7 @@ where
             None => return Ok(None),
             Some(msg) => msg?,
         };
+        *last_rx = Instant::now();
         match msg {
             Message::Text(text) => {
                 let frame: ServerFrame =

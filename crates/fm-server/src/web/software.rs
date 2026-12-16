@@ -36,7 +36,7 @@ pub struct SoftwareRow {
 #[derive(Template)]
 #[template(path = "software.html")]
 struct SoftwareTpl {
-    user: String,
+    user: super::session::Nav,
     query: String,
     exact: bool,
     rows: Vec<SoftwareRow>,
@@ -70,7 +70,7 @@ pub async fn search(
     let query = normalize(&q.q);
     let exact = q.exact == "1";
     let mut tpl = SoftwareTpl {
-        user: user.username,
+        user: user.nav(),
         query,
         exact,
         rows: Vec::new(),

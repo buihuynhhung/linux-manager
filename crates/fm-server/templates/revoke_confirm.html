@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}Thu hồi máy · Fleet manager{% endblock %}
+{% block content %}
+<section class="card narrow">
+  <h1>Thu hồi máy {{ hostname }}?</h1>
+  <p>Chứng chỉ của máy bị vô hiệu: agent bị ngắt kết nối và không nối lại được nữa. Lệnh đang chờ của máy bị hủy. Lịch sử lệnh và audit vẫn giữ.</p>
+  <p class="muted small">Muốn dùng lại máy này thì xóa <code>/etc/fm-agent/config.toml</code> trên máy rồi enroll lại bằng token mới.</p>
+  <form method="post" action="/machines/{{ machine_id }}/revoke">
+    <input type="hidden" name="confirm" value="1">
+    <button type="submit" class="danger">Thu hồi</button>
+    <a href="/machines/{{ machine_id }}">Hủy</a>
+  </form>
+</section>
+{% endblock %}

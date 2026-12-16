@@ -56,7 +56,7 @@ Agent là một binary Rust duy nhất, chạy dưới dạng service systemd v�
 
 Agent làm năm việc:
 
-1. **Giữ kết nối**: một WebSocket qua TLS tới server. Mất kết nối, ví dụ khi máy rớt VPN, thì agent thử lại sau 1, 2, 4… giây, tối đa 60 giây.
+1. **Giữ kết nối**: một WebSocket qua TLS tới server. Mất kết nối, ví dụ khi máy rớt VPN, thì agent thử lại sau 1, 2, 4… giây, tối đa 60 giây. Server không tự gửi gì định kỳ, nên mỗi heartbeat agent gửi kèm một WebSocket ping (server tự đáp pong); quá 3 chu kỳ heartbeat không nhận được khung nào thì agent coi kết nối đã chết (VPN rớt im lặng) và nối lại ngay, không chờ TCP báo lỗi.
 2. **Heartbeat**: mỗi 30 giây gửi tải CPU, RAM, dung lượng đĩa, uptime, IP và tên người đang đăng nhập. Đĩa báo mỗi thiết bị một lần, lấy điểm mount ngắn nhất (bỏ bind mount như `/var/snap/...` trùng với `/`).
 3. **Thu thập inventory** khi khởi động và mỗi 6 giờ, hoặc khi server yêu cầu: phần cứng, hệ điều hành, gói deb và snap, bản cập nhật đang chờ, có cần khởi động lại không. Agent chỉ gửi khi dữ liệu thay đổi so với lần trước (so bằng hash).
 4. **Thực thi lệnh** nằm trong danh sách cố định: `refresh`, `update`, `reboot`, `shutdown`. Agent không chạy shell tùy ý.
@@ -106,7 +106,7 @@ Các thành phần bên trong:
   - Lệnh `pending`/`sent` tới hạn chót thì thành `expired` (quét mỗi 30 giây, và kiểm tra lại ngay trước khi gửi); lượt quét phát sự kiện SSE `machine` cho máy có lệnh vừa hết hạn để trang tự cập nhật. Lệnh `running` không bị hết hạn; chờ `cmd_result`.
   - `cmd_ack`/`cmd_result` chỉ cập nhật lệnh của chính máy gửi và chưa có kết quả; tin lặp hoặc lạ bị bỏ qua (ghi log).
 - **API cho web**: REST JSON để lấy danh sách máy, chi tiết máy, tạo lệnh và xem lịch sử. Dùng Server-Sent Events để đẩy thay đổi lên trình duyệt ngay, không phải tải lại trang.
-- **Web UI**: HTML render phía server, thêm htmx cho phần tương tác. Toàn bộ được nhúng vào binary bằng `rust-embed`, không cần Node khi build hay chạy. htmx là bản 2.0.11 (`static/htmx.min.js`, SHA-256 `d6fdc75f204e6bdefa99b69bf1e6d4ac69b8a364f77929f45c13476b4000f717`), tải từ unpkg; cập nhật online/offline dùng `EventSource` trong `static/app.js` (vài chục dòng), không dùng extension SSE của htmx.
+- **Web UI**: HTML render phía server, thêm htmx cho phần tương tác. Toàn bộ được nhúng vào binary bằng `rust-embed`, không cần Node khi build hay chạy. htmx là bản 2.0.11 (`static/htmx.min.js`, SHA-256 `d6fdc75f204e6bdefa99b69bf1e6d4ac69b8a364f77929f45c13476b4000f717`), tải từ unpkg; cập nhật online/offline dùng `EventSource` trong `static/app.js` (vài chục dòng), không dùng extension SSE của htmx. Giao diện theo chế độ sáng/tối của hệ điều hành (`prefers-color-scheme`, chỉ CSS); menu đánh dấu trang hiện tại và chỉ hiện mục Người dùng cho `admin`; bảng rộng cuộn ngang trên màn hình hẹp.
 - **SSE** (`GET /events`): mỗi khi một máy đổi online/offline hoặc có inventory mới, server gửi sự kiện `machine` mang `machine_id`; trang tải lại đúng dòng (hoặc ô trạng thái) đó bằng htmx. Heartbeat không phát sự kiện. Trình duyệt tụt lại quá xa thì nhận `reload`. Luồng tự đóng khi session hết hạn. Cổng 443 hỗ trợ HTTP/2 để nhiều tab mở SSE không hết giới hạn kết nối của HTTP/1.1.
 
 Các màn hình chính:
@@ -127,7 +127,8 @@ Chi tiết màn hình điều khiển (bước 2.3):
 Chi tiết thao tác vận hành (bước 3.1):
 
 - **Tag**: `machines.tags` là mảng JSON chuỗi. Trang chi tiết máy có ô sửa tag (cách nhau bằng dấu phẩy; POST `/machines/{id}/tags`, chỉ `admin`). Mỗi tag được bỏ khoảng trắng hai đầu và gộp khoảng trắng giữa, tối đa 40 ký tự, không có ký tự điều khiển; tối đa 10 tag mỗi máy; tag trùng (không phân biệt hoa thường) chỉ giữ lần đầu. Ghi `audit_log` `machine.tags` kèm tag cũ và mới.
-- **Bộ lọc danh sách máy**: `/?status=online|offline&tag=<tag>` (tag khớp đúng, lọc bằng `json_each`). Giá trị lạ thì bỏ qua bộ lọc đó. Danh sách tag để chọn gom từ mọi máy chưa thu hồi. Dòng tải lại qua SSE mang theo bộ lọc (`/machines/{id}/row?…`) và trả rỗng khi máy không còn khớp. Máy chưa có trong bảng mà vừa khớp bộ lọc thì trang tải lại, trừ khi đang có máy được chọn.
+- **Bộ lọc danh sách máy**: `/?status=online|offline&tag=<tag>&need=security|reboot|attention&q=<chuỗi>&sort=name|seen|updates` (tag khớp đúng, lọc bằng `json_each`; `q` tìm trong tên máy, không phân biệt hoa thường, và IP từ heartbeat, tối đa 100 ký tự; `need` và `q` lọc ở Rust vì dưới 50 máy). Giá trị lạ thì bỏ qua bộ lọc đó. `sort=seen` đưa máy online rồi máy liên lạc gần nhất lên đầu; `sort=updates` đưa máy nhiều bản vá bảo mật lên đầu. Danh sách tag để chọn gom từ mọi máy chưa thu hồi. Dòng tải lại qua SSE mang theo bộ lọc (`/machines/{id}/row?…`) và trả rỗng khi máy không còn khớp. Máy chưa có trong bảng mà vừa khớp bộ lọc thì trang tải lại, trừ khi đang có máy được chọn. Khối thao tác hàng loạt chỉ hiện (nổi ở đáy màn hình, ghi số máy đã chọn) khi đã chọn ít nhất một máy; không có JavaScript thì luôn hiện ở cuối trang.
+- **Thẻ tóm tắt và cảnh báo** (bước A): đầu danh sách có thẻ đếm trên mọi máy (không theo bộ lọc): tổng số, online, có bản vá bảo mật, cần khởi động lại, cần chú ý; bấm vào thẻ là lọc. Máy "cần chú ý" khi có bản vá bảo mật, cần khởi động lại, đĩa đầy nhất ≥ 90% (theo heartbeat), agent cũ hơn bản đã ký server đang phát, hoặc offline quá 7 ngày; cột Cảnh báo hiện từng lý do. Dòng hiện IP đầu tiên dưới tên máy; "Liên lạc lần cuối" hiện dạng tương đối ("5 phút trước"), giờ đầy đủ ở tooltip.
 - **Thao tác hàng loạt**: danh sách máy có ô chọn ở mỗi dòng (và ô chọn tất cả) cùng các nút Làm mới / Cập nhật / Restart / Shutdown như trang máy. POST `/bulk` (`machine=<id>` lặp lại, tối đa 200 máy) luôn trả trang xác nhận trước (danh sách máy, máy nào offline, hạn chót), kể cả với Làm mới và Cập nhật; lệnh chỉ tạo khi POST lại với `confirm=1`, tham số và danh sách máy được kiểm tra lại. Có máy đã thu hồi thì từ chối cả lô. Mọi lệnh của lô được ghi trong một transaction: mỗi máy một dòng `commands` và một `command.create`, cộng một `command.bulk` (action, tham số, danh sách máy, `cmd_id`). Xong thì chuyển tới `/history`.
 - **Tìm máy theo phần mềm** (`/software?q=<tên>`, thêm `exact=1` để chỉ lấy đúng tên): tên được bỏ khoảng trắng và đổi chữ thường, so tiền tố bằng khoảng `name >= q AND name < q || U+10FFFF` (đúng tên: `< q || NUL`) để dùng index `packages(name)`; không dùng `LIKE '%…%'` vì không dùng được index. Hiện tối đa 500 dòng (gói, phiên bản, nguồn, máy, trạng thái) và số máy khớp.
 
@@ -137,6 +138,10 @@ Vai trò và quản lý người dùng (bước 3.2):
 - `/users` (chỉ `admin`, `viewer` nhận 403): danh sách tài khoản (tên, vai trò, đã thiết lập TOTP chưa, lúc tạo); tạo tài khoản (tên 1–64 ký tự `[A-Za-z0-9._-]`, không trùng không phân biệt hoa thường) với mật khẩu tạm 20 ký tự do server sinh, hiện cho admin đúng một lần, không lưu, không log; tài khoản mới chưa có TOTP nên lần đăng nhập đầu phải đặt mật khẩu mới và quét mã. Đổi vai trò. Đặt lại mật khẩu (có bước xác nhận): mật khẩu tạm mới, xóa TOTP, hủy mọi session của tài khoản đó.
 - Không tự đổi vai trò hay đặt lại mật khẩu của chính mình ở trang này; không hạ admin cuối cùng. Chưa có xóa tài khoản (`commands.created_by` tham chiếu `users`).
 - Audit: `user.create` (tên, vai trò), `user.role` (cũ, mới), `user.reset`.
+
+Thu hồi máy (bước A):
+
+- Trang chi tiết máy có nút **Thu hồi máy…** (chỉ `admin`, POST `/machines/{id}/revoke`, xác nhận lần hai với `confirm=1`). Trong một transaction: `cert_fingerprint` thành NULL (gateway trả 403 cho chứng chỉ đó), `online = 0`, lệnh `pending`/`sent` của máy thành `expired`, ghi `machine.revoke` (hostname, fingerprint, số lệnh bị hủy). Sau đó đóng kết nối đang mở. Dòng `machines` được giữ vì lịch sử tham chiếu tới nó; máy biến khỏi danh sách. Dùng lại máy: xóa `/etc/fm-agent/config.toml` rồi enroll bằng token mới.
 
 Các crate chính: `axum` (HTTP và WebSocket), `rustls` (TLS và mTLS), `sqlx` với SQLite (truy vấn được kiểm tra lúc biên dịch, kèm migration), `askama` (template HTML), `rust-embed` (nhúng file tĩnh), `argon2` + `totp-rs` (đăng nhập).
 
@@ -239,7 +244,7 @@ Server có quyền ra lệnh cho mọi máy, nên chiếm được server là ch
 
 **Đăng ký máy (enrollment):**
 
-1. Admin tạo một token đăng ký trên giao diện (trước khi có web UI: `fm-server token create` chạy trong container). Token dùng một lần và hết hạn sau 24 giờ. DB chỉ lưu SHA-256 của phần bí mật.
+1. Admin tạo một token đăng ký trên trang **Cài agent** (nút "Tạo token đăng ký", chỉ `admin`; token và lệnh enroll đầy đủ hiện đúng một lần, không lưu, không log; audit `enroll_token.create` kèm `user_id`), hoặc bằng `fm-server token create` chạy trong container. Token dùng một lần và hết hạn sau 24 giờ. DB chỉ lưu SHA-256 của phần bí mật.
 2. Cài agent bằng `fm-agent enroll --server fm.cba-ops:8443 --token <token>`. Agent tự sinh khóa riêng (ed25519) ngay trên máy và gửi yêu cầu cấp chứng chỉ (CSR) kèm token tới `POST /enroll` ở cổng 8443.
 3. Server ký chứng chỉ client bằng CA nội bộ của nó, hạn 1 năm. Khóa riêng không bao giờ rời khỏi máy.
 4. Gỡ máy: admin thu hồi trên giao diện. Server xóa fingerprint khỏi bảng `machines` và đóng kết nối ngay.
@@ -268,7 +273,7 @@ Chi tiết:
   - Đổi mật khẩu thì mọi session khác của tài khoản bị hủy. Đăng xuất xóa session trong DB.
   - Chống CSRF: ngoài `SameSite=Strict`, yêu cầu POST có header `Origin` khác `Host` bị từ chối (403).
   - Header: `Content-Security-Policy` chỉ cho script, style từ chính server (không script inline), `frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin` (không dùng `no-referrer`, vì khi đó trình duyệt gửi form với `Origin: null` và bị kiểm tra Origin chặn), trang HTML `Cache-Control: no-store`.
-  - Audit: `login`, `login.fail` (kèm bước và IP), `logout`, `user.setup`, `user.create`, `command.create` (kèm `cmd_id`, action, tham số, hạn chót), `command.bulk` (lô lệnh hàng loạt), `machine.tags` (tag cũ và mới), `user.role`, `user.reset`.
+  - Audit: `login`, `login.fail` (kèm bước và IP), `logout`, `user.setup`, `user.create`, `command.create` (kèm `cmd_id`, action, tham số, hạn chót), `command.bulk` (lô lệnh hàng loạt), `machine.tags` (tag cũ và mới), `machine.revoke`, `enroll_token.create`, `user.role`, `user.reset`.
 - Hai vai trò: `viewer` chỉ được xem, `admin` được ra lệnh.
 - Lệnh `reboot`, `shutdown`, và mọi thao tác hàng loạt đều phải xác nhận lần hai.
 - Mọi thao tác ghi vào `audit_log`, gồm ai, lúc nào, trên máy nào và tham số gì.
