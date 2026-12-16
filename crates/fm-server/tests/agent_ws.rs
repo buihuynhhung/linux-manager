@@ -13,8 +13,10 @@ use fm_agent::commands::{CommandGate, DoneLog};
 use fm_agent::config::{AgentConfig, CONFIG_FILE};
 use fm_agent::connection::{AgentIdentity, Connector, run_forever};
 use fm_agent::enroll::enroll;
+use fm_agent::executor::Executor;
 use fm_agent::inventory::{Collect, InventoryHandle, build, spawn_collector};
 use fm_agent::metrics::Metrics;
+use fm_agent::system::HostSystem;
 use fm_proto::{
     Action, CpuPct, DiskUsage, Hardware, Heartbeat, Hostname, Inventory, OsInfo, Package,
     PackageSource, PendingUpdate, Uuid,
@@ -121,10 +123,20 @@ fn spawn_agent(config: &AgentConfig, inventory: InventoryHandle) -> tokio::task:
     let connector = Connector::from_config(config).unwrap();
     // done.log nằm cạnh chứng chỉ, trong thư mục tạm của test.
     let done_log = config.cert_file.with_file_name("done.log");
-    let mut gate = CommandGate::new(DoneLog::open(&done_log).unwrap());
+    let gate = CommandGate::new(DoneLog::open(&done_log).unwrap());
     tokio::spawn(async move {
         let mut metrics = FakeMetrics;
-        run_forever(&connector, &identity(), &mut metrics, &inventory, &mut gate).await;
+        // Chỉ dùng lệnh refresh: không chạm vào hệ thống.
+        let (executor, mut outbox) = Executor::new(gate, HostSystem, inventory.clone());
+        run_forever(
+            &connector,
+            &identity(),
+            &mut metrics,
+            &inventory,
+            &executor,
+            &mut outbox,
+        )
+        .await;
     })
 }
 

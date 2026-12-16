@@ -1,12 +1,15 @@
 //! fm-agent: thư viện dùng chung cho binary và test.
 
+pub mod actions;
 pub mod commands;
 pub mod config;
 pub mod connection;
 pub mod enroll;
+pub mod executor;
 pub mod inventory;
 pub mod metrics;
 mod pinned;
+pub mod system;
 pub mod users;
 
 use std::sync::Arc;

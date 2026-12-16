@@ -12,8 +12,10 @@ use fm_agent::commands::{CommandGate, DONE_LOG, DoneLog};
 use fm_agent::config::{AgentConfig, CONFIG_FILE, DEFAULT_CONFIG_DIR};
 use fm_agent::connection::{AgentIdentity, Connector, run_forever};
 use fm_agent::enroll::{EnrollOptions, enroll};
+use fm_agent::executor::Executor;
 use fm_agent::inventory::{Collector, spawn_collector};
 use fm_agent::metrics::SystemMetrics;
+use fm_agent::system::HostSystem;
 use fm_proto::{EnrollToken, Hostname};
 use tracing_subscriber::EnvFilter;
 
@@ -109,11 +111,12 @@ async fn run_service(args: &[String]) -> anyhow::Result<()> {
     let mut metrics = SystemMetrics::new()?;
     let done_log =
         DoneLog::open(Path::new(DONE_LOG)).with_context(|| format!("open {DONE_LOG}"))?;
-    let mut gate = CommandGate::new(done_log);
     let (inventory, _collector) = spawn_collector(Collector::system());
+    let (executor, mut outbox) =
+        Executor::new(CommandGate::new(done_log), HostSystem, inventory.clone());
     tracing::info!(server = config.server, "fm-agent starting");
     tokio::select! {
-        () = run_forever(&connector, &identity, &mut metrics, &inventory, &mut gate) => Ok(()),
+        () = run_forever(&connector, &identity, &mut metrics, &inventory, &executor, &mut outbox) => Ok(()),
         res = tokio::signal::ctrl_c() => {
             res?;
             tracing::info!("stopping");

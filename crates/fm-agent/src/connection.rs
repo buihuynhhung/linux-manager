@@ -6,10 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, bail};
-use fm_proto::{
-    Action, AgentFrame, AgentMessage, CmdAck, Command, Hello, Hostname, ResultStatus, ServerFrame,
-    ServerMessage,
-};
+use fm_proto::{AgentFrame, AgentMessage, Hello, Hostname, ServerFrame, ServerMessage};
 use futures_util::{SinkExt, StreamExt};
 use rustls::RootCertStore;
 use rustls::pki_types::pem::PemObject;
@@ -21,12 +18,13 @@ use tokio_rustls::TlsConnector;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 
-use crate::commands::{CommandGate, Decision};
 use crate::config::AgentConfig;
+use crate::crypto_provider;
 use crate::enroll::split_host_port;
+use crate::executor::{Executor, Outbox};
 use crate::inventory::InventoryHandle;
 use crate::metrics::Metrics;
-use crate::{crypto_provider, unix_now};
+use crate::system::System;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const WELCOME_TIMEOUT: Duration = Duration::from_secs(30);
@@ -128,12 +126,13 @@ pub struct AgentIdentity {
 }
 
 /// Chạy mãi: kết nối, giữ phiên, mất thì chờ backoff rồi kết nối lại.
-pub async fn run_forever<M: Metrics>(
+pub async fn run_forever<M: Metrics, Y: System>(
     connector: &Connector,
     identity: &AgentIdentity,
     metrics: &mut M,
     inventory: &InventoryHandle,
-    gate: &mut CommandGate,
+    executor: &Executor<Y>,
+    outbox: &mut Outbox,
 ) {
     let mut backoff = Backoff::new();
     loop {
@@ -141,7 +140,10 @@ pub async fn run_forever<M: Metrics>(
         let result = match timeout(CONNECT_TIMEOUT, connector.connect()).await {
             Err(_) => Err(anyhow::anyhow!("connect timed out")),
             Ok(Err(err)) => Err(err),
-            Ok(Ok(ws)) => session(ws, identity, metrics, inventory, gate, &mut welcomed).await,
+            Ok(Ok(ws)) => {
+                let cmds = Commands { executor, outbox };
+                session(ws, identity, metrics, inventory, cmds, &mut welcomed).await
+            }
         };
         if welcomed {
             backoff.reset();
@@ -157,18 +159,25 @@ pub async fn run_forever<M: Metrics>(
     }
 }
 
+/// Lối vào hàng đợi lệnh cho một phiên.
+pub struct Commands<'a, Y> {
+    pub executor: &'a Executor<Y>,
+    pub outbox: &'a mut Outbox,
+}
+
 /// Một phiên trên WebSocket đã mở. Trả `Ok(())` khi server đóng kết nối.
-pub async fn session<S, M>(
+pub async fn session<S, M, Y>(
     mut ws: WebSocketStream<S>,
     identity: &AgentIdentity,
     metrics: &mut M,
     inventory: &InventoryHandle,
-    gate: &mut CommandGate,
+    cmds: Commands<'_, Y>,
     welcomed: &mut bool,
 ) -> anyhow::Result<()>
 where
     S: AsyncRead + AsyncWrite + Unpin,
     M: Metrics,
+    Y: System,
 {
     let mut latest = inventory.subscribe();
     let current = latest.borrow_and_update().clone();
@@ -223,54 +232,19 @@ where
                     send_inventory_if_new(&mut ws, &inv, &mut server_hash).await?;
                 }
             }
+            Some(out) = cmds.outbox.recv() => {
+                send(&mut ws, out.msg).await?;
+                if let Some(sent) = out.sent {
+                    let _ = sent.send(());
+                }
+            }
             msg = recv(&mut ws) => match msg? {
                 None => return Ok(()),
                 Some(ServerMessage::Welcome(_)) => tracing::debug!("ignoring extra welcome"),
-                Some(ServerMessage::Command(cmd)) => {
-                    handle_command(&mut ws, gate, inventory, cmd).await?;
-                }
+                Some(ServerMessage::Command(cmd)) => cmds.executor.handle(cmd),
             },
         }
     }
-}
-
-/// Một lệnh từ server: qua [`CommandGate`] (quá hạn, chạy lặp), rồi chạy.
-async fn handle_command<S>(
-    ws: &mut WebSocketStream<S>,
-    gate: &mut CommandGate,
-    inventory: &InventoryHandle,
-    cmd: Command,
-) -> anyhow::Result<()>
-where
-    S: AsyncRead + AsyncWrite + Unpin,
-{
-    let cmd = match gate.accept(cmd, unix_now()) {
-        Decision::Ignore => return Ok(()),
-        Decision::Reply(result) => return send(ws, AgentMessage::CmdResult(result)).await,
-        Decision::Run(cmd) => cmd,
-    };
-    let cmd_id = cmd.cmd_id;
-    // Lỗi gửi ack không ngăn lệnh chạy: `start` đã ghi vào done.log, và kết quả
-    // ghi ở đó sẽ được trả lại khi server gửi lại lệnh sau khi nối lại.
-    let acked = send(ws, AgentMessage::CmdAck(CmdAck { cmd_id })).await;
-    let (status, log) = match cmd.action {
-        Action::Refresh => {
-            tracing::info!(%cmd_id, "refresh requested by server");
-            inventory.request_refresh();
-            (ResultStatus::Done, "inventory refresh requested")
-        }
-        // update, reboot, shutdown: bước 2.2.
-        _ => {
-            tracing::warn!(%cmd_id, "action not supported by this agent version");
-            (
-                ResultStatus::Failed,
-                "this action is not supported by this agent version",
-            )
-        }
-    };
-    let result = gate.finish(cmd_id, status, None, log.into());
-    acked?;
-    send(ws, AgentMessage::CmdResult(result)).await
 }
 
 async fn send_inventory_if_new<S>(
