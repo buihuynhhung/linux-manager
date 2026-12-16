@@ -4,7 +4,7 @@
 <div data-live="list" data-qs="{{ qs }}">
 <h1>Máy <span class="muted small">{% if filtered %}{{ rows.len() }}/{{ total }} máy khớp bộ lọc · {% endif %}{{ online_count }}/{{ rows.len() }} online</span></h1>
 {% if total == 0 %}
-<p class="muted">Chưa có máy nào. Tạo token bằng <code>fm-server token create</code> rồi chạy <code>fm-agent enroll</code> trên máy trạm.</p>
+<p class="muted">Chưa có máy nào. Vào <a href="/install">Cài agent</a> để tạo token và lấy lệnh cài cho máy trạm.</p>
 {% else %}
 <form method="get" action="/" class="filters">
   <label>Trạng thái

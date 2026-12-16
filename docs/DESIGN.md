@@ -138,6 +138,10 @@ Vai trò và quản lý người dùng (bước 3.2):
 - Không tự đổi vai trò hay đặt lại mật khẩu của chính mình ở trang này; không hạ admin cuối cùng. Chưa có xóa tài khoản (`commands.created_by` tham chiếu `users`).
 - Audit: `user.create` (tên, vai trò), `user.role` (cũ, mới), `user.reset`.
 
+Thu hồi máy (bước A):
+
+- Trang chi tiết máy có nút **Thu hồi máy…** (chỉ `admin`, POST `/machines/{id}/revoke`, xác nhận lần hai với `confirm=1`). Trong một transaction: `cert_fingerprint` thành NULL (gateway trả 403 cho chứng chỉ đó), `online = 0`, lệnh `pending`/`sent` của máy thành `expired`, ghi `machine.revoke` (hostname, fingerprint, số lệnh bị hủy). Sau đó đóng kết nối đang mở. Dòng `machines` được giữ vì lịch sử tham chiếu tới nó; máy biến khỏi danh sách. Dùng lại máy: xóa `/etc/fm-agent/config.toml` rồi enroll bằng token mới.
+
 Các crate chính: `axum` (HTTP và WebSocket), `rustls` (TLS và mTLS), `sqlx` với SQLite (truy vấn được kiểm tra lúc biên dịch, kèm migration), `askama` (template HTML), `rust-embed` (nhúng file tĩnh), `argon2` + `totp-rs` (đăng nhập).
 
 ## Giao thức agent – server
@@ -239,7 +243,7 @@ Server có quyền ra lệnh cho mọi máy, nên chiếm được server là ch
 
 **Đăng ký máy (enrollment):**
 
-1. Admin tạo một token đăng ký trên giao diện (trước khi có web UI: `fm-server token create` chạy trong container). Token dùng một lần và hết hạn sau 24 giờ. DB chỉ lưu SHA-256 của phần bí mật.
+1. Admin tạo một token đăng ký trên trang **Cài agent** (nút "Tạo token đăng ký", chỉ `admin`; token và lệnh enroll đầy đủ hiện đúng một lần, không lưu, không log; audit `enroll_token.create` kèm `user_id`), hoặc bằng `fm-server token create` chạy trong container. Token dùng một lần và hết hạn sau 24 giờ. DB chỉ lưu SHA-256 của phần bí mật.
 2. Cài agent bằng `fm-agent enroll --server fm.cba-ops:8443 --token <token>`. Agent tự sinh khóa riêng (ed25519) ngay trên máy và gửi yêu cầu cấp chứng chỉ (CSR) kèm token tới `POST /enroll` ở cổng 8443.
 3. Server ký chứng chỉ client bằng CA nội bộ của nó, hạn 1 năm. Khóa riêng không bao giờ rời khỏi máy.
 4. Gỡ máy: admin thu hồi trên giao diện. Server xóa fingerprint khỏi bảng `machines` và đóng kết nối ngay.
@@ -268,7 +272,7 @@ Chi tiết:
   - Đổi mật khẩu thì mọi session khác của tài khoản bị hủy. Đăng xuất xóa session trong DB.
   - Chống CSRF: ngoài `SameSite=Strict`, yêu cầu POST có header `Origin` khác `Host` bị từ chối (403).
   - Header: `Content-Security-Policy` chỉ cho script, style từ chính server (không script inline), `frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin` (không dùng `no-referrer`, vì khi đó trình duyệt gửi form với `Origin: null` và bị kiểm tra Origin chặn), trang HTML `Cache-Control: no-store`.
-  - Audit: `login`, `login.fail` (kèm bước và IP), `logout`, `user.setup`, `user.create`, `command.create` (kèm `cmd_id`, action, tham số, hạn chót), `command.bulk` (lô lệnh hàng loạt), `machine.tags` (tag cũ và mới), `user.role`, `user.reset`.
+  - Audit: `login`, `login.fail` (kèm bước và IP), `logout`, `user.setup`, `user.create`, `command.create` (kèm `cmd_id`, action, tham số, hạn chót), `command.bulk` (lô lệnh hàng loạt), `machine.tags` (tag cũ và mới), `machine.revoke`, `enroll_token.create`, `user.role`, `user.reset`.
 - Hai vai trò: `viewer` chỉ được xem, `admin` được ra lệnh.
 - Lệnh `reboot`, `shutdown`, và mọi thao tác hàng loạt đều phải xác nhận lần hai.
 - Mọi thao tác ghi vào `audit_log`, gồm ai, lúc nào, trên máy nào và tham số gì.

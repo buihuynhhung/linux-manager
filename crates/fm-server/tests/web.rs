@@ -1217,6 +1217,8 @@ async fn install_page_shows_download_commands_and_checksum() {
     ));
     state.package = Some(pkg.clone());
     state.agent_address = "fm.cba-ops:8443".into();
+    let ca_fp = fm_proto::Fingerprint::from_bytes([7; 32]);
+    state.agent_ca = Some(ca_fp);
     let temp_password = auth::ensure_first_admin(&pool, &state.hashing, unix_now())
         .await
         .unwrap()
@@ -1242,6 +1244,59 @@ async fn install_page_shows_download_commands_and_checksum() {
     assert!(page.body.contains("sha256sum -c"));
     assert!(page.body.contains("--server fm.cba-ops:8443"));
     assert!(page.body.contains("--cacert /etc/fm-agent/ca.crt"));
+
+    // Tạo token trên web: hiện một lần trong lệnh enroll, chỉ lưu hash, có audit.
+    assert!(page.body.contains(r#"action="/install/token""#));
+    let r = post(&web, "/install/token", Some(&full), &[]).await;
+    assert_eq!(r.status, StatusCode::OK);
+    let token_line = r
+        .body
+        .lines()
+        .find(|l| l.contains("fm-agent enroll"))
+        .unwrap()
+        .to_owned();
+    let token: fm_proto::EnrollToken = token_line
+        .rsplit("--token ")
+        .next()
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert_eq!(token.ca_fingerprint, ca_fp);
+    let stored = sqlx::query_scalar!("SELECT COUNT(*) FROM enroll_tokens WHERE used_by IS NULL")
+        .fetch_one(&web.pool)
+        .await
+        .unwrap();
+    assert_eq!(stored, 1);
+    let secret_hex = token.to_string();
+    let secret_hex = secret_hex.split('.').next().unwrap();
+    let hashes = sqlx::query_scalar!(r#"SELECT token_hash AS "h!" FROM enroll_tokens"#)
+        .fetch_all(&web.pool)
+        .await
+        .unwrap();
+    assert!(
+        !hashes.iter().any(|h| h == secret_hex),
+        "only the hash is stored"
+    );
+    let audit = sqlx::query_scalar!(
+        "SELECT COUNT(*) FROM audit_log WHERE action = 'enroll_token.create' AND user_id IS NOT NULL"
+    )
+    .fetch_one(&web.pool)
+    .await
+    .unwrap();
+    assert_eq!(audit, 1);
+    let page = get(&web, "/install", Some(&full)).await;
+    assert!(!page.body.contains(secret_hex), "token is shown only once");
+
+    // Viewer không tạo được token và không thấy nút.
+    sqlx::query!("UPDATE users SET role = 'viewer'")
+        .execute(&web.pool)
+        .await
+        .unwrap();
+    let page = get(&web, "/install", Some(&full)).await;
+    assert!(!page.body.contains(r#"action="/install/token""#));
+    let r = post(&web, "/install/token", Some(&full), &[]).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
 
     // Server không có gói: trang báo, không có lệnh tải.
     let web2 = start().await;
@@ -1788,4 +1843,94 @@ async fn users_last_admin_guard(pool: &SqlitePool, admin: i64) -> bool {
         fm_server::users::set_role(pool, admin, fm_server::users::Role::Viewer, other, 0).await,
         Err(fm_server::users::UserError::LastAdmin)
     )
+}
+
+#[tokio::test]
+async fn admin_revokes_a_machine_after_confirmation() {
+    let web = start().await;
+    let (full, _) = first_login(&web).await;
+    let ws = add_machine(&web, "ws-old").await;
+    let keep = add_machine(&web, "ws-keep").await;
+    let admin = admin_id(&web).await;
+    fm_server::commands::create(
+        &web.pool,
+        &Registry::default(),
+        ws,
+        &fm_proto::Action::Refresh,
+        fm_server::audit::Actor::User(admin),
+        unix_now(),
+    )
+    .await
+    .unwrap();
+
+    let d = get(&web, &format!("/machines/{ws}"), Some(&full)).await;
+    assert!(
+        d.body
+            .contains(&format!(r#"action="/machines/{ws}/revoke""#))
+    );
+
+    // Lần đầu chỉ là trang xác nhận.
+    let r = post(&web, &format!("/machines/{ws}/revoke"), Some(&full), &[]).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert!(r.body.contains("Thu hồi máy ws-old?"));
+    let fp = sqlx::query_scalar!("SELECT cert_fingerprint FROM machines WHERE id = ?", ws)
+        .fetch_one(&web.pool)
+        .await
+        .unwrap();
+    assert!(fp.is_some());
+
+    let r = post(
+        &web,
+        &format!("/machines/{ws}/revoke"),
+        Some(&full),
+        &[("confirm", "1")],
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER);
+    let fp = sqlx::query_scalar!("SELECT cert_fingerprint FROM machines WHERE id = ?", ws)
+        .fetch_one(&web.pool)
+        .await
+        .unwrap();
+    assert!(fp.is_none());
+    let pending = sqlx::query_scalar!(
+        "SELECT COUNT(*) FROM commands WHERE machine_id = ? AND status = 'pending'",
+        ws
+    )
+    .fetch_one(&web.pool)
+    .await
+    .unwrap();
+    assert_eq!(pending, 0, "queued commands are expired");
+    let audit = sqlx::query_scalar!(
+        "SELECT COUNT(*) FROM audit_log WHERE action = 'machine.revoke' AND user_id = ?",
+        admin
+    )
+    .fetch_one(&web.pool)
+    .await
+    .unwrap();
+    assert_eq!(audit, 1);
+    let list = get(&web, "/", Some(&full)).await;
+    assert!(!list.body.contains("ws-old") && list.body.contains("ws-keep"));
+    // Thu hồi lần nữa: không có máy.
+    let r = post(
+        &web,
+        &format!("/machines/{ws}/revoke"),
+        Some(&full),
+        &[("confirm", "1")],
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+
+    // Viewer bị từ chối.
+    sqlx::query!("UPDATE users SET role = 'viewer'")
+        .execute(&web.pool)
+        .await
+        .unwrap();
+    let r = post(
+        &web,
+        &format!("/machines/{keep}/revoke"),
+        Some(&full),
+        &[("confirm", "1")],
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
 }

@@ -41,6 +41,17 @@ pub async fn create_token(
     actor: Actor,
     now: i64,
 ) -> anyhow::Result<(EnrollToken, i64)> {
+    create_token_for(pool, ca.fingerprint(), actor, now).await
+}
+
+/// Như [`create_token`], khi chỉ có fingerprint của CA (trang web không giữ
+/// khóa riêng của CA agent).
+pub async fn create_token_for(
+    pool: &SqlitePool,
+    ca_fingerprint: fm_proto::Fingerprint,
+    actor: Actor,
+    now: i64,
+) -> anyhow::Result<(EnrollToken, i64)> {
     let secret = TokenSecret::from_bytes(pki::random_bytes()?);
     let hash = token_hash(&secret);
     let expires_at = now + TOKEN_TTL_SECS;
@@ -66,7 +77,7 @@ pub async fn create_token(
 
     let token = EnrollToken {
         secret,
-        ca_fingerprint: ca.fingerprint(),
+        ca_fingerprint,
     };
     Ok((token, expires_at))
 }

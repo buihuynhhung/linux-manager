@@ -628,6 +628,67 @@ pub async fn set_tags(
     }
 }
 
+#[derive(Deserialize)]
+pub struct RevokeForm {
+    #[serde(default)]
+    confirm: String,
+}
+
+#[derive(Template)]
+#[template(path = "revoke_confirm.html")]
+struct RevokeConfirmTpl {
+    user: super::session::Nav,
+    machine_id: i64,
+    hostname: String,
+}
+
+/// Thu hồi máy (chỉ admin, xác nhận lần hai): agent bị ngắt và không nối lại
+/// được; ghi `machine.revoke` vào audit.
+pub async fn revoke(
+    user: AuthUser,
+    State(state): State<WebState>,
+    Path(id): Path<i64>,
+    Form(form): Form<RevokeForm>,
+) -> Response {
+    let back = format!("/machines/{id}");
+    if !user.is_admin() {
+        return super::commands::error_page(
+            StatusCode::FORBIDDEN,
+            &user,
+            "Không thu hồi được máy",
+            "Tài khoản này chỉ được xem, không được thu hồi máy.",
+            back,
+        );
+    }
+    if form.confirm != "1" {
+        let hostname = match sqlx::query_scalar!(
+            "SELECT hostname FROM machines WHERE id = ? AND cert_fingerprint IS NOT NULL",
+            id
+        )
+        .fetch_optional(&state.pool)
+        .await
+        {
+            Ok(Some(h)) => h,
+            Ok(None) => return (StatusCode::NOT_FOUND, Html("Không có máy này.")).into_response(),
+            Err(err) => return internal_error(err),
+        };
+        return render(RevokeConfirmTpl {
+            user: user.nav(),
+            machine_id: id,
+            hostname,
+        });
+    }
+    match crate::revoke::revoke(&state.pool, id, Actor::User(user.id), unix_now()).await {
+        Ok(Some(_)) => {
+            state.registry.disconnect(id);
+            state.store.notify(id);
+            Redirect::to("/").into_response()
+        }
+        Ok(None) => (StatusCode::NOT_FOUND, Html("Không có máy này.")).into_response(),
+        Err(err) => internal_error(err),
+    }
+}
+
 /// Server-Sent Events: `machine` mang `machine_id` vừa đổi trạng thái hoặc
 /// inventory; `reload` khi trình duyệt tụt lại quá xa (bỏ lỡ sự kiện).
 /// Luồng tự đóng khi session hết hạn.

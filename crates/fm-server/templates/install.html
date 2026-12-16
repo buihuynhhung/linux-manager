@@ -13,12 +13,27 @@
 
 <section class="card">
   <h2>Máy mới</h2>
-  <p class="muted small">Máy chưa enroll chưa có CA của server nên tải với <code>-k</code>; dòng <code>sha256sum -c</code> kiểm tra gói đúng là gói trên trang này. Token tạo bằng <code>docker compose exec fm-server /fm-server token create</code>.</p>
+  <p class="muted small">Máy chưa enroll chưa có CA của server nên tải với <code>-k</code>; dòng <code>sha256sum -c</code> kiểm tra gói đúng là gói trên trang này.</p>
+  {% if let Some(t) = new_token %}
+  <p class="notice">Token mới, dùng cho <strong>một</strong> máy{% if let Some(e) = t.expires_at %}, hết hạn <time datetime="{{ e.iso }}">{{ e.text }}</time>{% endif %}. Token chỉ hiện lần này; chép lệnh dưới đây sang máy trạm.</p>
+<pre class="log">curl -fk -o fm-agent.deb {{ url }}
+echo "{{ sha }}  fm-agent.deb" | sha256sum -c
+sudo dpkg -i fm-agent.deb
+sudo fm-agent enroll --server {{ address }} --token {{ t.token }}
+sudo systemctl start fm-agent</pre>
+  {% else %}
 <pre class="log">curl -fk -o fm-agent.deb {{ url }}
 echo "{{ sha }}  fm-agent.deb" | sha256sum -c
 sudo dpkg -i fm-agent.deb
 sudo fm-agent enroll --server {{ address }} --token &lt;token&gt;
 sudo systemctl start fm-agent</pre>
+  {% endif %}
+  {% if is_admin && can_create_token %}
+  <form method="post" action="/install/token" class="inline">
+    <button type="submit">Tạo token đăng ký</button>
+    <span class="muted small">Mỗi token dùng cho một máy, hết hạn sau 24 giờ.</span>
+  </form>
+  {% else %}<p class="muted small">Token tạo bằng <code>docker compose exec fm-server /fm-server token create</code>.</p>{% endif %}
 </section>
 
 <section class="card">

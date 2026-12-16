@@ -54,6 +54,9 @@ pub struct WebState {
     /// agent mà máy trạm dùng, ví dụ `fm.cba-ops:8443`.
     pub package: Option<Arc<AgentPackage>>,
     pub agent_address: String,
+    /// Fingerprint của CA kênh agent, để tạo token đăng ký trên trang Cài
+    /// agent. `None` thì trang chỉ hướng dẫn tạo token bằng CLI.
+    pub agent_ca: Option<fm_proto::Fingerprint>,
 }
 
 impl WebState {
@@ -64,6 +67,7 @@ impl WebState {
             registry,
             package: None,
             agent_address: "localhost:8443".into(),
+            agent_ca: None,
             hashing: PasswordHashing::default(),
             limiter: LoginLimiter::default(),
         }
@@ -132,6 +136,8 @@ pub fn router(state: WebState) -> Router {
         .route("/users/{id}/role", post(users::set_role))
         .route("/users/{id}/reset", post(users::reset))
         .route("/install", get(install::page))
+        .route("/install/token", post(install::create_token))
+        .route("/machines/{id}/revoke", post(machines::revoke))
         .route("/events", get(machines::events))
         .route("/login", get(login::login_page).post(login::login_submit))
         .route(

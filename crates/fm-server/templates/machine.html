@@ -87,6 +87,10 @@
     <button type="submit" name="action" value="reboot" class="danger">Restart…</button>
     <button type="submit" name="action" value="shutdown" class="danger">Shutdown…</button>
   </form>
+  <form method="post" action="/machines/{{ status.id }}/revoke" class="revoke">
+    <button type="submit" class="danger-outline">Thu hồi máy…</button>
+    <span class="muted small">Máy hỏng, thanh lý hoặc cài lại: chứng chỉ bị vô hiệu, agent không nối lại được.</span>
+  </form>
 </section>
 {% endif %}
 

@@ -68,3 +68,6 @@ form.tags input { display: inline-block; width: auto; flex: 1 1 18rem; margin: 0
 .card.wide { max-width: 640px; }
 form.confirm { margin-top: 1rem; display: flex; gap: 1rem; align-items: center; }
 .card.narrow-left { max-width: 460px; margin-top: 1.5rem; }
+button.danger-outline { background: transparent; color: var(--err); border-color: var(--err); }
+form.revoke { border-top: 1px solid var(--line); padding-top: 1rem; margin-top: 1rem; display: flex; gap: .75rem; align-items: center; flex-wrap: wrap; }
+.notice { background: #fef3c7; border: 1px solid #f59e0b; border-radius: 6px; padding: .5rem .75rem; }
