@@ -7,6 +7,7 @@ mod history;
 mod install;
 mod login;
 mod machines;
+mod schedules;
 mod session;
 mod software;
 mod users;
@@ -137,6 +138,9 @@ pub fn router(state: WebState) -> Router {
         .route("/history/{cmd_id}", get(commands::command_detail))
         .route("/history/{cmd_id}/cancel", post(commands::cancel))
         .route("/audit", get(history::audit))
+        .route("/schedules", get(schedules::list).post(schedules::create))
+        .route("/schedules/{id}/toggle", post(schedules::toggle))
+        .route("/schedules/{id}/delete", post(schedules::delete))
         .route("/users", get(users::list).post(users::create))
         .route("/users/{id}/role", post(users::set_role))
         .route("/users/{id}/reset", post(users::reset))

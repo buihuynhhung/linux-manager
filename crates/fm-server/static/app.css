@@ -42,7 +42,7 @@ table.compact td, table.compact th { padding: .3rem .5rem; font-size: .9rem; }
 dl { display: grid; grid-template-columns: fit-content(40%) minmax(0, 1fr); gap: .3rem 1rem; margin: 0; }
 dt { color: var(--muted); overflow-wrap: anywhere; }
 dd { margin: 0; overflow-wrap: anywhere; }
-.badge { display: inline-block; padding: .05rem .5rem; border-radius: 999px; font-size: .8rem; font-weight: 600; color: #fff; }
+.badge { display: inline-block; padding: .05rem .5rem; border-radius: 999px; font-size: .8rem; font-weight: 600; color: #fff; white-space: nowrap; }
 .badge.on { background: var(--on); }
 .badge.off { background: var(--off); }
 .badge.warn { background: var(--warn); }
@@ -132,3 +132,9 @@ details[open] > summary { margin-bottom: .75rem; }
 .filters .push-right { margin-left: auto; align-self: center; }
 .pager { display: flex; gap: 1rem; align-items: center; justify-content: center; margin: 1rem 0; }
 .filters input[type=date] { width: auto; }
+/* Lịch bảo trì */
+fieldset.days { border: 0; padding: 0; margin: 0 0 .8rem; display: flex; flex-wrap: wrap; gap: .3rem .9rem; }
+fieldset.days legend { padding: 0; margin-bottom: .3rem; }
+fieldset.days label.check { margin: 0; }
+td.actions { white-space: nowrap; }
+td.actions form.inline { display: inline; }

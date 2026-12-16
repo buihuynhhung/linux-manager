@@ -83,7 +83,7 @@ impl From<ResultStatus> for CommandStatus {
 }
 
 /// Tách `Action` thành cột `action` và `params_json`.
-fn split_action(action: &Action) -> anyhow::Result<(String, Option<String>)> {
+pub(crate) fn split_action(action: &Action) -> anyhow::Result<(String, Option<String>)> {
     let mut value = serde_json::to_value(action)?;
     let name = value
         .get("action")
@@ -98,7 +98,7 @@ fn split_action(action: &Action) -> anyhow::Result<(String, Option<String>)> {
 }
 
 /// Dựng lại `Action` từ DB; đi qua deserialize nên tham số được kiểm tra lại.
-fn join_action(name: &str, params: Option<&str>) -> anyhow::Result<Action> {
+pub(crate) fn join_action(name: &str, params: Option<&str>) -> anyhow::Result<Action> {
     let mut obj = serde_json::Map::new();
     obj.insert("action".into(), name.into());
     if let Some(p) = params {

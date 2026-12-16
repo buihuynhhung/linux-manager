@@ -38,7 +38,7 @@ pub struct CommandView {
 }
 
 /// "Khởi động lại · chờ 5 phút" từ cột `action` và `params_json`.
-fn describe(action: &str, params: Option<&str>) -> String {
+pub(super) fn describe(action: &str, params: Option<&str>) -> String {
     let p: serde_json::Value = params
         .and_then(|p| serde_json::from_str(p).ok())
         .unwrap_or_default();
@@ -296,6 +296,22 @@ fn parse_form(f: &CommandForm) -> Result<Action, String> {
         "shutdown" => Ok(Action::Shutdown(power()?)),
         _ => Err("Lệnh không hợp lệ.".into()),
     }
+}
+
+/// Dựng `Action` từ các trường của form ra lệnh (dùng lại cho lịch bảo trì).
+pub(super) fn parse_action(
+    action: &str,
+    mode: &str,
+    delay_min: &str,
+    message: &str,
+) -> Result<Action, String> {
+    parse_form(&CommandForm {
+        action: action.to_owned(),
+        mode: mode.to_owned(),
+        delay_min: delay_min.to_owned(),
+        message: message.to_owned(),
+        confirm: String::new(),
+    })
 }
 
 #[derive(Template)]

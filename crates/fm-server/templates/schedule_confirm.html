@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block title %}Xác nhận lịch · Fleet manager{% endblock %}
+{% block content %}
+<section class="card narrow wide">
+  <h1>{{ title }}</h1>
+  <dl>
+    <dt>Lệnh</dt><dd>{{ action }}</dd>
+    {% if danger %}<dt>Lời nhắn</dt><dd class="pre">{% if message.is_empty() %}<span class="muted">(mặc định) Hãy lưu công việc đang làm.</span>{% else %}{{ message }}{% endif %}</dd>{% endif %}
+    <dt>Máy</dt><dd>{{ target }}</dd>
+    <dt>Ngày</dt><dd>{{ days }}</dd>
+    <dt>Giờ</dt><dd>{{ time }}</dd>
+  </dl>
+  {% if danger %}<p class="error">Đến giờ, lệnh này sẽ chạy trên mọi máy khớp điều kiện, kể cả máy thêm vào sau này.</p>{% endif %}
+  {% if machines == 0 %}<p class="muted">Hiện chưa có máy nào khớp; lịch vẫn được tạo và sẽ áp dụng cho máy khớp lúc đến giờ.</p>{% endif %}
+  <form method="post" action="/schedules" class="confirm">
+    <input type="hidden" name="name" value="{{ s.name }}">
+    <input type="hidden" name="action" value="{% match s.action %}{% when Action::Refresh %}refresh{% when Action::Update(_) %}update{% when Action::Reboot(_) %}reboot{% when Action::Shutdown(_) %}shutdown{% endmatch %}">
+    <input type="hidden" name="mode" value="{{ mode }}">
+    <input type="hidden" name="delay_min" value="{{ delay_min }}">
+    <input type="hidden" name="message" value="{{ message }}">
+    <input type="hidden" name="tag" value="{{ tag }}">
+    {% for d in day_values %}<input type="hidden" name="day" value="{{ d }}">{% endfor %}
+    <input type="hidden" name="time" value="{{ time_value }}">
+    <input type="hidden" name="tz" value="{{ s.tz_offset_min }}">
+    <input type="hidden" name="confirm" value="1">
+    <button type="submit"{% if danger %} class="danger"{% endif %}>Tạo lịch</button>
+    <a href="/schedules">Hủy</a>
+  </form>
+</section>
+{% endblock %}

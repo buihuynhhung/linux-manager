@@ -12,6 +12,10 @@ Type=simple
 ExecStart=/usr/bin/fm-agent run
 Restart=always
 RestartSec=5
+# Agent chết hay bị khởi động lại thì chỉ giết tiến trình agent, để apt/dpkg
+# nó đang chạy làm nốt (mặc định control-group giết cả cây, có thể để dpkg dở
+# dang). Agent mới chạy lên sẽ chờ khóa dpkg nhả trước khi làm lệnh update.
+KillMode=process
 # Chạy bằng root: các action ở giai đoạn 2 cần apt, systemctl reboot/poweroff.
 User=root
 # Thư mục trạng thái /var/lib/fm-agent (done.log chống chạy lặp lệnh).

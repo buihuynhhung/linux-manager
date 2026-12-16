@@ -134,6 +134,13 @@ Chi tiết thao tác vận hành (bước 3.1):
 - **Tìm máy theo phần mềm** (`/software?q=<tên>`, thêm `exact=1` để chỉ lấy đúng tên): tên được bỏ khoảng trắng và đổi chữ thường, so tiền tố bằng khoảng `name >= q AND name < q || U+10FFFF` (đúng tên: `< q || NUL`) để dùng index `packages(name)`; không dùng `LIKE '%…%'` vì không dùng được index. Hiện tối đa 500 dòng (gói, phiên bản, nguồn, máy, trạng thái) và số máy khớp.
 - **Xuất CSV** (bước C): `/machines.csv` (cùng tham số lọc và `sort` với danh sách máy; tên máy, trạng thái, liên lạc lần cuối UTC, IP, hệ điều hành, số bản cập nhật, bản vá bảo mật, cần khởi động lại, đĩa đầy nhất, agent cũ, offline lâu, tag) và `/software.csv?q=…&exact=1` (mọi dòng khớp, tối đa 200 000). Cần đăng nhập (cả `viewer`). UTF-8 có BOM, CRLF; ô bắt đầu bằng `=`, `+`, `-`, `@`, tab, CR được thêm `'` để bảng tính không chạy như công thức. Không thêm crate.
 
+Lịch bảo trì (`/schedules`):
+
+- Mỗi lịch gồm tên (tối đa 60 ký tự), một lệnh trong 4 action cố định với tham số như khi bấm tay (kiểm tra bằng cùng một hàm), phạm vi (mọi máy chưa thu hồi, hoặc các máy có một tag, khớp đúng bằng `json_each`), các ngày trong tuần và giờ chạy `HH:MM`. Giờ chạy tính theo múi giờ trình duyệt lúc tạo lịch (phút lệch UTC, -720…840, lưu cùng lịch) vì container chạy UTC; Việt Nam không đổi giờ mùa hè nên đủ dùng.
+- Ai đăng nhập cũng xem được danh sách (lệnh, phạm vi, ngày, giờ, lần tới, lần gần nhất, người tạo, bật/tắt). Chỉ `admin` tạo, bật/tắt, xóa; `viewer` gửi thẳng POST nhận 403. Tạo lịch (POST `/schedules`) luôn qua trang xác nhận (tóm tắt, số máy hiện khớp, cảnh báo với Restart/Shutdown), chỉ tạo khi POST lại với `confirm=1` và form được kiểm tra lại. Bật/tắt (POST `/schedules/{id}/toggle`) và xóa (POST `/schedules/{id}/delete`) không cần xác nhận vì không tác động máy; lệnh đã tạo trước đó giữ nguyên.
+- Server kiểm tra mỗi 30 giây. Một lần chạy đến hạn khi đã qua giờ chạy dưới 10 phút (server tắt lâu hơn thì bỏ lần đó, tránh restart máy giữa giờ làm việc), sau lúc tạo lịch và sau `last_run_at`. Server ghi `last_run_at` (giờ chạy dự kiến) trước khi tạo lệnh, nên một lần không bao giờ chạy hai lượt. Lệnh tạo bằng đúng đường hàng loạt (`create_many`: `command.create` cho từng máy, `command.bulk`), mang tên người tạo lịch; máy offline thì lệnh chờ đến hạn chót như thường. Người tạo không còn là `admin` thì bỏ lần chạy đó và ghi `schedule.skip`.
+- Audit: `schedule.create` (toàn bộ tham số), `schedule.toggle`, `schedule.delete`, `schedule.run` (người thực hiện là hệ thống; giờ dự kiến, danh sách máy, `cmd_id`), `schedule.skip`.
+
 Vai trò và quản lý người dùng (bước 3.2):
 
 - `viewer` xem được mọi trang (danh sách, chi tiết, phần mềm, lịch sử, audit, cài agent) nhưng không thấy nút ra lệnh, ô sửa tag và phần thao tác hàng loạt; gửi thẳng POST vẫn nhận 403. Vai trò được đọc lại từ `users` ở mỗi yêu cầu, nên đổi vai trò có hiệu lực ngay.
@@ -175,7 +182,7 @@ Các quy tắc:
 
 ## Lược đồ dữ liệu SQLite
 
-Toàn bộ dữ liệu nằm trong một file `fm.db` có 10 bảng, chạy ở chế độ WAL để đọc và ghi cùng lúc mà không khóa nhau. Heartbeat chỉ cập nhật trạng thái mới nhất, không lưu lịch sử, nên với 50 máy file cũng chỉ vài chục MB.
+Toàn bộ dữ liệu nằm trong một file `fm.db` có 11 bảng, chạy ở chế độ WAL để đọc và ghi cùng lúc mà không khóa nhau. Heartbeat chỉ cập nhật trạng thái mới nhất, không lưu lịch sử, nên với 50 máy file cũng chỉ vài chục MB.
 
 | Bảng | Cột chính | Ghi chú |
 | --- | --- | --- |
@@ -185,6 +192,7 @@ Toàn bộ dữ liệu nằm trong một file `fm.db` có 10 bảng, chạy ở 
 | `packages` | `machine_id`, `name`, `version`, `source` (deb/snap) | Thay cả bộ khi inventory đổi; có index theo `name` để tìm máy nào cài gì |
 | `pending_updates` | `machine_id`, `name`, `version`, `security` | Bản cập nhật đang chờ (bước B); thay cả bộ cùng transaction với `packages` |
 | `commands` | `id`, `machine_id`, `action`, `params_json`, `status`, `created_by`, `created_at`, `expires_at`, `finished_at`, `exit_code`, `log` | `id` là `cmd_id` (UUID dạng chuỗi). `status`: pending (đã ghi, chưa gửi) → sent (đã ghi xuống WebSocket) → running (agent gửi `cmd_ack`) → done / failed / expired; admin hủy lệnh còn pending thì thành cancelled. `params_json` NULL với `refresh`; `created_by` NULL khi lệnh do hệ thống tạo |
+| `schedules` | `id`, `name`, `action`, `params_json`, `tag`, `weekdays`, `time_min`, `tz_offset_min`, `enabled`, `created_by`, `created_at`, `last_run_at` | Lịch bảo trì. `tag` NULL là mọi máy; `weekdays` là bitmask, bit 0 = thứ Hai; `time_min` là phút từ 00:00 theo múi giờ `tz_offset_min`; `last_run_at` là giờ dự kiến của lần chạy gần nhất |
 | `users` | `id`, `username`, `password_hash`, `totp_secret`, `totp_last_step`, `role`, `created_at` | `role`: admin hoặc viewer. `username` không phân biệt hoa thường. `totp_secret` NULL nghĩa là chưa thiết lập: lần đăng nhập tới buộc đổi mật khẩu và quét mã. `totp_last_step` là bước 30 giây của mã đã dùng gần nhất, để mỗi mã chỉ dùng một lần |
 | `sessions` | `token_hash`, `user_id`, `stage`, `setup_secret`, `failed_attempts`, `created_at`, `expires_at` | Chỉ lưu SHA-256 của token trong cookie. `stage`: `totp` (đã qua mật khẩu, chờ mã), `setup` (chờ thiết lập lần đầu), `full` (đã đăng nhập). Session chờ hết hạn sau 10 phút, session đầy đủ sau 8 giờ |
 | `audit_log` | `id`, `ts`, `user_id`, `action`, `target`, `detail` | Chỉ thêm, không sửa, không xóa (trigger chặn `UPDATE`/`DELETE`); `user_id` NULL khi thao tác đến từ CLI trên server hoặc từ hệ thống |
@@ -276,7 +284,7 @@ Chi tiết:
   - Đổi mật khẩu thì mọi session khác của tài khoản bị hủy. Đăng xuất xóa session trong DB.
   - Chống CSRF: ngoài `SameSite=Strict`, yêu cầu POST có header `Origin` khác `Host` bị từ chối (403).
   - Header: `Content-Security-Policy` chỉ cho script, style từ chính server (không script inline), `frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin` (không dùng `no-referrer`, vì khi đó trình duyệt gửi form với `Origin: null` và bị kiểm tra Origin chặn), trang HTML `Cache-Control: no-store`.
-  - Audit: `login`, `login.fail` (kèm bước và IP), `logout`, `user.setup`, `user.create`, `command.create` (kèm `cmd_id`, action, tham số, hạn chót), `command.bulk` (lô lệnh hàng loạt), `machine.tags` (tag cũ và mới), `machine.revoke`, `enroll_token.create`, `command.cancel`, `user.role`, `user.reset`.
+  - Audit: `login`, `login.fail` (kèm bước và IP), `logout`, `user.setup`, `user.create`, `command.create` (kèm `cmd_id`, action, tham số, hạn chót), `command.bulk` (lô lệnh hàng loạt), `machine.tags` (tag cũ và mới), `machine.revoke`, `enroll_token.create`, `command.cancel`, `user.role`, `user.reset`, `schedule.create`, `schedule.toggle`, `schedule.delete`, `schedule.run`, `schedule.skip`.
 - Hai vai trò: `viewer` chỉ được xem, `admin` được ra lệnh.
 - Lệnh `reboot`, `shutdown`, và mọi thao tác hàng loạt đều phải xác nhận lần hai.
 - Mọi thao tác ghi vào `audit_log`, gồm ai, lúc nào, trên máy nào và tham số gì.
@@ -303,7 +311,7 @@ Lần chạy đầu, server tự tạo hai CA nội bộ (kênh agent và trang 
 **Agent**:
 
 - Phát hành dưới dạng gói `.deb` (build bằng `cargo-deb`, cấu hình trong `crates/fm-agent/Cargo.toml`), kèm unit systemd `deploy/fm-agent.service`. Binary tĩnh musl nên gói không phụ thuộc thư viện nào và cài được trên mọi bản Ubuntu.
-- Unit được bật sẵn nhưng có `ConditionPathExists=/etc/fm-agent/config.toml`: trước khi enroll, service không chạy (không khởi động lại liên tục). Sau `fm-agent enroll` chạy `systemctl start fm-agent`. Service chạy bằng root, `Restart=always`, có `/var/lib/fm-agent` (`StateDirectory`) cho giai đoạn 2, log vào journald. Sandbox của unit chỉ ở mức không cản apt (`PrivateTmp`, `ProtectControlGroups`, `LockPersonality`): không dùng `ProtectKernelModules`/`ProtectKernelTunables`, vì apt, dpkg và script cài gói chạy dưới agent kế thừa sandbox, và hai cờ đó làm hỏng việc cài kernel mới (`/usr/lib/modules` bị che), DKMS và script gọi `sysctl`.
+- Unit được bật sẵn nhưng có `ConditionPathExists=/etc/fm-agent/config.toml`: trước khi enroll, service không chạy (không khởi động lại liên tục). Sau `fm-agent enroll` chạy `systemctl start fm-agent`. Service chạy bằng root, `Restart=always`, `KillMode=process` (agent chết hay bị restart thì apt/dpkg nó đang chạy vẫn làm nốt, không bị giết giữa chừng), có `/var/lib/fm-agent` (`StateDirectory`) cho giai đoạn 2, log vào journald. Sandbox của unit chỉ ở mức không cản apt (`PrivateTmp`, `ProtectControlGroups`, `LockPersonality`): không dùng `ProtectKernelModules`/`ProtectKernelTunables`, vì apt, dpkg và script cài gói chạy dưới agent kế thừa sandbox, và hai cờ đó làm hỏng việc cài kernel mới (`/usr/lib/modules` bị che), DKMS và script gọi `sysctl`.
 - Cài hàng loạt bằng một script ngắn hoặc Ansible: `apt install ./fm-agent.deb && fm-agent enroll ... && systemctl start fm-agent`.
 - Phát gói: image server đóng sẵn gói agent ở `/dist/fm-agent.deb` (đổi bằng `FM_AGENT_DEB`), nạp vào RAM khi khởi động, và phát ở cổng 8443: `GET /download/fm-agent.deb` và `GET /download/fm-agent.deb.sha256` (định dạng `sha256sum`). Không cần chứng chỉ client vì máy chưa enroll cũng phải tải được; gói không chứa bí mật và cổng chỉ mở trong LAN/VPN. Không có file thì hai đường dẫn trả 404. Trang **Cài agent** (`/install`, cần đăng nhập) hiện SHA-256 và lệnh: máy mới tải bằng `curl -k` rồi `sha256sum -c` theo giá trị trên trang (kênh HTTPS tin cậy); máy đã enroll tải bằng `--cacert /etc/fm-agent/ca.crt`. Cài bằng `dpkg -i` để cài đè được khi số phiên bản chưa đổi. Gói có thể kèm chữ ký (`fm-agent.deb.sig`) cho tự cập nhật.
 - Cập nhật agent (bước 3.3): xem mục **Tự cập nhật agent** dưới đây.
@@ -355,6 +363,6 @@ Câu hỏi mở:
 
 - [ ] Server đặt ở máy chủ nào, và tên miền nội bộ là gì (ví dụ `fm.cba-ops`)?
 - [ ] Dải IP của VPN là gì, để mở firewall cho cổng 443 và 8443?
-- [ ] Có cần đăng nhập bằng tài khoản LDAP/AD của công ty, hay tài khoản riêng của hệ thống là đủ?
+- [x] Có cần đăng nhập bằng tài khoản LDAP/AD của công ty, hay tài khoản riêng của hệ thống là đủ? Chốt: tài khoản riêng là đủ, không làm LDAP/AD.
 - [ ] Các máy hiện có đang bật `unattended-upgrades` không, và có giữ lại không?
 - [ ] Các máy chạy những bản Ubuntu nào (22.04, 24.04)?
