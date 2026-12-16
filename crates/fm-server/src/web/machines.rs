@@ -170,6 +170,7 @@ struct ListTpl {
     filter_tag: String,
     filtered: bool,
     qs: String,
+    is_admin: bool,
 }
 
 #[derive(Template)]
@@ -177,6 +178,7 @@ struct ListTpl {
 struct RowTpl {
     row: MachineRow,
     qs: String,
+    is_admin: bool,
 }
 
 pub(crate) fn render(tpl: impl Template) -> Response {
@@ -263,6 +265,7 @@ pub async fn list(
     };
     match load.await {
         Ok((rows, total, all_tags)) => render(ListTpl {
+            is_admin: user.is_admin(),
             user: user.username,
             online_count: rows.iter().filter(|r| r.online).count(),
             rows,
@@ -280,7 +283,7 @@ pub async fn list(
 /// Một dòng (htmx tải lại khi có sự kiện SSE). Dòng không còn khớp bộ lọc
 /// (hoặc máy bị thu hồi) trả về rỗng để bỏ khỏi bảng.
 pub async fn row(
-    _user: AuthUser,
+    user: AuthUser,
     State(state): State<WebState>,
     Path(id): Path<i64>,
     Query(q): Query<ListQuery>,
@@ -290,6 +293,7 @@ pub async fn row(
         Ok(mut rows) => match rows.pop() {
             Some(row) => render(RowTpl {
                 row,
+                is_admin: user.is_admin(),
                 qs: filter.query_string(),
             }),
             None => Html("").into_response(),
@@ -363,6 +367,7 @@ struct PackagesTpl {
 #[template(path = "machine.html")]
 struct DetailTpl {
     user: String,
+    is_admin: bool,
     hostname: String,
     agent_version: String,
     enrolled_at: Option<TimeView>,
@@ -477,14 +482,19 @@ pub async fn detail(
     State(state): State<WebState>,
     Path(id): Path<i64>,
 ) -> Response {
-    match load_detail(&state, id, user.username).await {
+    match load_detail(&state, id, user.username.clone(), user.is_admin()).await {
         Ok(Some(tpl)) => render(tpl),
         Ok(None) => (StatusCode::NOT_FOUND, Html("Không có máy này.")).into_response(),
         Err(err) => internal_error(err),
     }
 }
 
-async fn load_detail(state: &WebState, id: i64, user: String) -> anyhow::Result<Option<DetailTpl>> {
+async fn load_detail(
+    state: &WebState,
+    id: i64,
+    user: String,
+    is_admin: bool,
+) -> anyhow::Result<Option<DetailTpl>> {
     let Some(m) = sqlx::query!(
         "SELECT hostname, agent_version, enrolled_at, tags FROM machines
          WHERE id = ? AND cert_fingerprint IS NOT NULL",
@@ -557,6 +567,7 @@ async fn load_detail(state: &WebState, id: i64, user: String) -> anyhow::Result<
     let tags = crate::tags::from_json(id, &m.tags);
     Ok(Some(DetailTpl {
         user,
+        is_admin,
         tags_text: tags.join(", "),
         tags,
         hostname: m.hostname,
@@ -587,7 +598,7 @@ pub async fn set_tags(
     let fail = |status, text: &str| {
         super::commands::error_page(status, &user, "Không lưu được tag", text, back.clone())
     };
-    if user.role != "admin" {
+    if !user.is_admin() {
         return fail(
             StatusCode::FORBIDDEN,
             "Tài khoản này chỉ được xem, không được sửa tag.",

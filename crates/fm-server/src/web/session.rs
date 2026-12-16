@@ -147,6 +147,13 @@ impl IntoResponse for LoginRequired {
     }
 }
 
+impl AuthUser {
+    /// Chỉ `admin` được ra lệnh, sửa tag và quản lý người dùng; `viewer` chỉ xem.
+    pub fn is_admin(&self) -> bool {
+        self.role == "admin"
+    }
+}
+
 impl FromRequestParts<WebState> for AuthUser {
     type Rejection = Response;
 

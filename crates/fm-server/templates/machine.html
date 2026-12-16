@@ -5,12 +5,13 @@
 <p><a href="/">← Danh sách máy</a></p>
 <h1>{{ hostname }} {% include "machine_status.html" %}</h1>
 <p class="muted small">Agent {% if agent_version.is_empty() %}—{% else %}{{ agent_version }}{% endif %}{% if let Some(t) = enrolled_at %} · đăng ký <time datetime="{{ t.iso }}">{{ t.text }}</time>{% endif %}</p>
-<form method="post" action="/machines/{{ status.id }}/tags" class="tags">
+{% if is_admin %}<form method="post" action="/machines/{{ status.id }}/tags" class="tags">
   <span class="muted small">Tag:</span>
   {% for t in tags %}<a class="tag" href="/?tag={{ t|urlencode_strict }}">{{ t }}</a> {% endfor %}
   <input type="text" name="tags" value="{{ tags_text }}" maxlength="500" placeholder="phòng ban, vị trí… (cách nhau bằng dấu phẩy)" aria-label="Tag">
   <button type="submit">Lưu tag</button>
 </form>
+{% else %}{% if !tags.is_empty() %}<p class="tags"><span class="muted small">Tag:</span> {% for t in tags %}<a class="tag" href="/?tag={{ t|urlencode_strict }}">{{ t }}</a> {% endfor %}</p>{% endif %}{% endif %}
 
 <div class="grid">
 <section class="card">
@@ -59,6 +60,7 @@
 </section>
 </div>
 
+{% if is_admin %}
 <section class="card">
   <h2>Điều khiển</h2>
   <div class="controls">
@@ -86,6 +88,7 @@
     <button type="submit" name="action" value="shutdown" class="danger">Shutdown…</button>
   </form>
 </section>
+{% endif %}
 
 <section class="card">
   <h2>Lệnh gần đây <a class="small" href="/history?machine={{ status.id }}">xem tất cả</a></h2>

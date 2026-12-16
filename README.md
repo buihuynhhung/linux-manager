@@ -99,6 +99,46 @@ sudo dpkg -i fm-agent.deb && sudo systemctl restart fm-agent
 
 Service được bật sẵn nhưng chỉ chạy khi đã có `/etc/fm-agent/config.toml`, nên khởi động lại máy sau khi enroll là agent tự chạy.
 
+### Người dùng
+
+Admin vào **Người dùng** (`/users`) để thêm tài khoản `admin` hoặc `viewer` (chỉ xem), đổi vai trò, hoặc đặt lại mật khẩu. Server sinh mật khẩu tạm và hiện một lần; lần đăng nhập đầu người dùng phải đặt mật khẩu mới và quét mã TOTP. Không tự hạ quyền được chính mình, và luôn phải còn ít nhất một admin.
+
+### Backup
+
+**Cơ sở dữ liệu** (`fm.db`): chạy `deploy/fm-backup.sh` mỗi đêm trên host bằng systemd timer. Script dùng `sqlite3 .backup` (an toàn khi server đang chạy), kiểm tra bản sao bằng `PRAGMA quick_check`, và giữ 14 bản mới nhất trong `/var/backups/fm` (quyền 0700).
+
+```bash
+sudo apt install sqlite3
+sudo install -m 0755 deploy/fm-backup.sh /usr/local/sbin/fm-backup.sh
+sudo install -m 0644 deploy/fm-backup.service deploy/fm-backup.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now fm-backup.timer
+sudo systemctl start fm-backup.service && journalctl -u fm-backup -n 20   # chạy thử
+```
+
+Mặc định script tìm `fm.db` trong volume Docker `deploy_fm-data` (tên volume = tên thư mục Compose + `_fm-data`). Khác thì đặt `FM_VOLUME` hoặc `FM_DB` trong unit; `FM_BACKUP_DIR` và `FM_KEEP` đổi nơi lưu và số bản. Nên chép `/var/backups/fm` sang một máy khác (rsync, NAS).
+
+Khôi phục: dừng server, chép bản backup đè lên `fm.db` trong volume (xóa `fm.db-wal`, `fm.db-shm` nếu có), giữ chủ sở hữu 10001, rồi chạy lại:
+
+```bash
+cd deploy && docker compose stop fm-server
+V=$(docker volume inspect -f '{{.Mountpoint}}' deploy_fm-data)
+sudo rm -f "$V/fm.db-wal" "$V/fm.db-shm"
+sudo install -o 10001 -g 10001 -m 0600 /var/backups/fm/fm-<ngày>.db "$V/fm.db"
+docker compose start fm-server
+```
+
+Agent tự gửi lại inventory khi kết nối (hash khác), nên khôi phục bản cũ không làm sai dữ liệu máy; lệnh và audit sau thời điểm backup thì mất.
+
+**Thư mục CA** (`ca/` trong volume): backup riêng, **một lần** sau lần chạy đầu và mỗi khi thư mục này đổi (CA hạn 20 năm, chứng chỉ server được cấp lại lúc khởi động nhưng không cần backup). Mất `ca.key` thì phải enroll lại mọi máy; lộ `ca.key` thì ai có nó giả được server và máy trạm. Vì vậy không để CA chung với backup DB hằng đêm:
+
+```bash
+V=$(docker volume inspect -f '{{.Mountpoint}}' deploy_fm-data)
+sudo tar -C "$V" -czf - ca | gpg --symmetric --cipher-algo AES256 -o fm-ca-$(date +%F).tar.gz.gpg
+```
+
+Cất file mã hóa ở hai nơi ngoại tuyến (USB trong két, kho mật khẩu của công ty), mật khẩu giữ riêng. Khôi phục: giải mã vào `ca/` của volume trước khi chạy server, chủ sở hữu 10001.
+
 ## Chạy thử khi phát triển
 
 ### Server
@@ -144,7 +184,8 @@ fm-agent run
 - Kênh agent dùng mTLS (TLS 1.3); agent chỉ tin CA được ghim lúc enroll.
 - Trang quản lý: argon2id + TOTP, cookie `__Host-` `HttpOnly`/`Secure`/`SameSite=Strict`, CSP không script inline, chống dò mật khẩu.
 - Mọi thao tác của admin ghi vào `audit_log` (chỉ thêm, không sửa, không xóa).
-- Thư mục `ca/` phải backup riêng: mất CA thì phải đăng ký lại toàn bộ máy.
+- Thư mục `ca/` phải backup riêng, mã hóa, ngoại tuyến (xem mục Backup): mất CA thì phải đăng ký lại toàn bộ máy.
+- Hai vai trò: `admin` được ra lệnh, sửa tag, quản lý người dùng; `viewer` chỉ xem.
 
 ## Phát triển
 

@@ -1,5 +1,5 @@
 <tr data-machine="{{ row.id }}" data-src="/machines/{{ row.id }}/row{{ qs }}">
-  <td class="pick"><input type="checkbox" name="machine" value="{{ row.id }}" form="bulk" aria-label="Chọn {{ row.hostname }}"></td>
+  {% if is_admin %}<td class="pick"><input type="checkbox" name="machine" value="{{ row.id }}" form="bulk" aria-label="Chọn {{ row.hostname }}"></td>{% endif %}
   <td><a href="/machines/{{ row.id }}">{{ row.hostname }}</a></td>
   <td>{% if row.online %}<span class="badge on">Online</span>{% else %}<span class="badge off">Offline</span>{% endif %}</td>
   <td>{% if row.online %}<span class="muted">đang kết nối</span>{% else %}{% if let Some(t) = row.last_seen %}<time datetime="{{ t.iso }}">{{ t.text }}</time>{% else %}<span class="muted">chưa từng</span>{% endif %}{% endif %}</td>

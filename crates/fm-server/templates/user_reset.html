@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block title %}Xác nhận · Fleet manager{% endblock %}
+{% block content %}
+<section class="card narrow">
+  <h1>Đặt lại mật khẩu của {{ username }}?</h1>
+  <p>Mật khẩu cũ và TOTP của tài khoản này mất hiệu lực, mọi phiên đăng nhập bị đăng xuất. Người dùng phải đăng nhập bằng mật khẩu tạm mới rồi thiết lập lại.</p>
+  <form method="post" action="/users/{{ id }}/reset" class="confirm">
+    <input type="hidden" name="confirm" value="1">
+    <button type="submit" class="danger">Xác nhận</button>
+    <a href="/users">Hủy</a>
+  </form>
+</section>
+{% endblock %}
