@@ -103,7 +103,7 @@ Các thành phần bên trong:
 - **Hàng đợi lệnh**: lệnh admin tạo ra được ghi vào SQLite trước rồi mới gửi xuống máy. Máy đang offline thì lệnh chờ, và được gửi khi máy kết nối lại, trừ khi đã quá hạn. Chi tiết:
   - Tạo lệnh ghi `commands` (trạng thái `pending`) và `audit_log` (`command.create`, kèm `cmd_id`, action, tham số, hạn chót) trong một transaction, rồi báo phiên của máy nếu đang online.
   - Máy vừa nối (sau `welcome`): gửi mọi lệnh `pending` và `sent` còn hạn, và mọi lệnh `running` (kể cả đã quá hạn, để lấy kết quả của lệnh đã chạy). Agent không chạy lặp nhờ `done.log`. Trong phiên, lệnh mới chỉ gửi lệnh `pending`.
-  - Lệnh `pending`/`sent` tới hạn chót thì thành `expired` (quét mỗi 30 giây, và kiểm tra lại ngay trước khi gửi). Lệnh `running` không bị hết hạn; chờ `cmd_result`.
+  - Lệnh `pending`/`sent` tới hạn chót thì thành `expired` (quét mỗi 30 giây, và kiểm tra lại ngay trước khi gửi); lượt quét phát sự kiện SSE `machine` cho máy có lệnh vừa hết hạn để trang tự cập nhật. Lệnh `running` không bị hết hạn; chờ `cmd_result`.
   - `cmd_ack`/`cmd_result` chỉ cập nhật lệnh của chính máy gửi và chưa có kết quả; tin lặp hoặc lạ bị bỏ qua (ghi log).
 - **API cho web**: REST JSON để lấy danh sách máy, chi tiết máy, tạo lệnh và xem lịch sử. Dùng Server-Sent Events để đẩy thay đổi lên trình duyệt ngay, không phải tải lại trang.
 - **Web UI**: HTML render phía server, thêm htmx cho phần tương tác. Toàn bộ được nhúng vào binary bằng `rust-embed`, không cần Node khi build hay chạy. htmx là bản 2.0.11 (`static/htmx.min.js`, SHA-256 `d6fdc75f204e6bdefa99b69bf1e6d4ac69b8a364f77929f45c13476b4000f717`), tải từ unpkg; cập nhật online/offline dùng `EventSource` trong `static/app.js` (vài chục dòng), không dùng extension SSE của htmx.

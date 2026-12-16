@@ -174,8 +174,16 @@ async fn sweeper_expires_pending_commands_of_offline_machines() {
         .await
         .unwrap();
 
-    assert_eq!(commands::expire_due(&pool, NOW + 60).await.unwrap(), 0);
-    assert_eq!(commands::expire_due(&pool, NOW + 15 * 60).await.unwrap(), 1);
+    assert!(
+        commands::expire_due(&pool, NOW + 60)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        commands::expire_due(&pool, NOW + 15 * 60).await.unwrap(),
+        vec![m1]
+    );
     assert_eq!(status(&pool, reboot_id).await, "expired");
     assert_eq!(status(&pool, update_id).await, "pending");
 
@@ -206,7 +214,7 @@ async fn running_commands_stay_out_of_the_sweeper_and_are_resent() {
 
     // Đang chạy thì hạn chót không còn áp dụng: chờ kết quả.
     let late = NOW + 48 * 3600;
-    assert_eq!(commands::expire_due(&pool, late).await.unwrap(), 0);
+    assert!(commands::expire_due(&pool, late).await.unwrap().is_empty());
     // Khi máy nối lại, lệnh đang chạy được gửi lại để agent trả kết quả đã có.
     let all = commands::deliverable(&pool, m1, late, Deliver::All)
         .await
