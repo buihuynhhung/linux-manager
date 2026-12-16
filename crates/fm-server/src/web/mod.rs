@@ -7,6 +7,7 @@ mod login;
 mod machines;
 mod session;
 mod software;
+mod users;
 
 use std::net::IpAddr;
 use std::path::Path;
@@ -127,6 +128,9 @@ pub fn router(state: WebState) -> Router {
         .route("/history", get(commands::history))
         .route("/history/{cmd_id}", get(commands::command_detail))
         .route("/audit", get(commands::audit))
+        .route("/users", get(users::list).post(users::create))
+        .route("/users/{id}/role", post(users::set_role))
+        .route("/users/{id}/reset", post(users::reset))
         .route("/install", get(install::page))
         .route("/events", get(machines::events))
         .route("/login", get(login::login_page).post(login::login_submit))

@@ -377,7 +377,7 @@ pub async fn create(
     Form(form): Form<CommandForm>,
 ) -> Response {
     let back = format!("/machines/{id}");
-    if user.role != "admin" {
+    if !user.is_admin() {
         return message_page(
             StatusCode::FORBIDDEN,
             &user,
@@ -519,7 +519,7 @@ pub async fn bulk(
     Form(pairs): Form<Vec<(String, String)>>,
 ) -> Response {
     let back = "/".to_owned();
-    if user.role != "admin" {
+    if !user.is_admin() {
         return message_page(
             StatusCode::FORBIDDEN,
             &user,

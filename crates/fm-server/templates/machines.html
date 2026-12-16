@@ -24,15 +24,16 @@
   {% if filtered %}<a href="/">Bỏ lọc</a>{% endif %}
 </form>
 
-<form method="post" action="/bulk" id="bulk"></form>
+{% if is_admin %}<form method="post" action="/bulk" id="bulk"></form>{% endif %}
 <table class="list">
-  <thead><tr><th class="pick"><input type="checkbox" data-select-all aria-label="Chọn tất cả"></th><th>Tên máy</th><th>Trạng thái</th><th>Liên lạc lần cuối</th><th>Hệ điều hành</th><th>Bản cập nhật</th><th>Tag</th><th></th></tr></thead>
+  <thead><tr>{% if is_admin %}<th class="pick"><input type="checkbox" data-select-all aria-label="Chọn tất cả"></th>{% endif %}<th>Tên máy</th><th>Trạng thái</th><th>Liên lạc lần cuối</th><th>Hệ điều hành</th><th>Bản cập nhật</th><th>Tag</th><th></th></tr></thead>
   <tbody>
   {% for row in rows %}{% include "machine_row.html" %}{% endfor %}
   </tbody>
 </table>
 {% if rows.is_empty() %}<p class="muted">Không có máy nào khớp bộ lọc.</p>{% endif %}
 
+{% if is_admin %}
 <section class="card bulk">
   <h2>Thao tác hàng loạt <span class="muted small">với các máy đã chọn; luôn có bước xác nhận</span></h2>
   <div class="controls">
@@ -56,6 +57,7 @@
     <button type="submit" form="bulk" name="action" value="shutdown" class="danger">Shutdown…</button>
   </div>
 </section>
+{% endif %}
 {% endif %}
 </div>
 {% endblock %}

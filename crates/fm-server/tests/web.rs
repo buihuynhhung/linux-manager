@@ -1577,3 +1577,203 @@ async fn software_search_finds_machines_by_package_name_using_the_index() {
         "{detail:?}"
     );
 }
+
+fn temp_password_from(body: &str) -> String {
+    secret_from_setup_page(body)
+}
+
+#[tokio::test]
+async fn admin_manages_users_and_viewers_only_see() {
+    let web = start().await;
+    let (full, _) = first_login(&web).await;
+    let admin = admin_id(&web).await;
+    let ws = add_machine(&web, "ws-01").await;
+
+    let page = get(&web, "/users", Some(&full)).await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert!(page.body.contains("Thêm người dùng"));
+
+    // Tạo viewer: mật khẩu tạm hiện một lần, đăng nhập lần đầu phải thiết lập.
+    let r = post(
+        &web,
+        "/users",
+        Some(&full),
+        &[("username", " lan.nguyen "), ("role", "viewer")],
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert!(r.body.contains("Đã tạo tài khoản"));
+    let temp = temp_password_from(&r.body);
+    assert_eq!(temp.len(), 20);
+    let lan = sqlx::query!(
+        r#"SELECT id AS "id!", role, totp_secret FROM users WHERE username = 'lan.nguyen'"#
+    )
+    .fetch_one(&web.pool)
+    .await
+    .unwrap();
+    assert_eq!(lan.role, "viewer");
+    assert!(lan.totp_secret.is_none());
+    let r = post(
+        &web,
+        "/login",
+        None,
+        &[("username", "lan.nguyen"), ("password", &temp)],
+    )
+    .await;
+    assert_eq!(r.location(), "/setup");
+
+    // Trùng tên (không phân biệt hoa thường), tên sai, vai trò lạ.
+    for (name, role) in [
+        ("LAN.NGUYEN", "viewer"),
+        ("bad name", "viewer"),
+        ("x", "root"),
+    ] {
+        let r = post(
+            &web,
+            "/users",
+            Some(&full),
+            &[("username", name), ("role", role)],
+        )
+        .await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{name} {role}");
+    }
+
+    // Đổi vai trò, có audit; không tự đổi của mình; không hạ admin cuối cùng.
+    let r = post(
+        &web,
+        &format!("/users/{}/role", lan.id),
+        Some(&full),
+        &[("role", "admin")],
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER);
+    let r = post(
+        &web,
+        &format!("/users/{admin}/role"),
+        Some(&full),
+        &[("role", "viewer")],
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    let r = post(
+        &web,
+        &format!("/users/{}/role", lan.id),
+        Some(&full),
+        &[("role", "viewer")],
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER);
+    let r = post(&web, "/users/9999/role", Some(&full), &[("role", "viewer")]).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    assert!(
+        users_last_admin_guard(&web.pool, admin).await,
+        "last admin cannot be demoted"
+    );
+
+    // Đặt lại mật khẩu: cần xác nhận; xóa TOTP và session.
+    sqlx::query!(
+        "INSERT INTO sessions (token_hash, user_id, stage, created_at, expires_at)
+         VALUES ('x', ?, 'full', 0, 9999999999)",
+        lan.id
+    )
+    .execute(&web.pool)
+    .await
+    .unwrap();
+    let path = format!("/users/{}/reset", lan.id);
+    let r = post(&web, &path, Some(&full), &[]).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert!(r.body.contains("Đặt lại mật khẩu của lan.nguyen?"));
+    let r = post(&web, &path, Some(&full), &[("confirm", "1")]).await;
+    assert_eq!(r.status, StatusCode::OK);
+    let temp2 = temp_password_from(&r.body);
+    assert_ne!(temp2, temp);
+    let sessions = sqlx::query_scalar!("SELECT COUNT(*) FROM sessions WHERE user_id = ?", lan.id)
+        .fetch_one(&web.pool)
+        .await
+        .unwrap();
+    assert_eq!(sessions, 0);
+    let r = post(
+        &web,
+        &format!("/users/{admin}/reset"),
+        Some(&full),
+        &[("confirm", "1")],
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "cannot reset yourself");
+
+    let actions: Vec<String> = sqlx::query_scalar!(
+        "SELECT action FROM audit_log WHERE action LIKE 'user.%' AND user_id = ? ORDER BY id",
+        admin
+    )
+    .fetch_all(&web.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        actions,
+        [
+            "user.setup",
+            "user.create",
+            "user.role",
+            "user.role",
+            "user.reset"
+        ]
+    );
+    let all_audit = sqlx::query_scalar!("SELECT group_concat(detail, ' ') FROM audit_log")
+        .fetch_one(&web.pool)
+        .await
+        .unwrap()
+        .unwrap_or_default();
+    assert!(!all_audit.contains(&temp) && !all_audit.contains(&temp2));
+
+    // Viewer: thấy trang nhưng không có nút ra lệnh, sửa tag, hàng loạt; /users 403.
+    sqlx::query!("UPDATE users SET role = 'viewer' WHERE id = ?", admin)
+        .execute(&web.pool)
+        .await
+        .unwrap();
+    let list = get(&web, "/", Some(&full)).await;
+    assert_eq!(list.status, StatusCode::OK);
+    assert!(list.body.contains("ws-01"));
+    assert!(!list.body.contains("Thao tác hàng loạt"));
+    assert!(!list.body.contains(r#"name="machine""#));
+    let row = get(&web, &format!("/machines/{ws}/row"), Some(&full)).await;
+    assert!(!row.body.contains(r#"name="machine""#));
+    let d = get(&web, &format!("/machines/{ws}"), Some(&full)).await;
+    assert_eq!(d.status, StatusCode::OK);
+    assert!(!d.body.contains("Điều khiển"));
+    assert!(!d.body.contains("Lưu tag"));
+    assert!(d.body.contains("Lệnh gần đây"));
+    for path in ["/history", "/audit", "/software?q=bash", "/install"] {
+        assert_eq!(
+            get(&web, path, Some(&full)).await.status,
+            StatusCode::OK,
+            "{path}"
+        );
+    }
+    assert_eq!(
+        get(&web, "/users", Some(&full)).await.status,
+        StatusCode::FORBIDDEN
+    );
+    let r = post(
+        &web,
+        "/users",
+        Some(&full),
+        &[("username", "eve"), ("role", "admin")],
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+}
+
+/// Hạ admin cuối cùng bị từ chối ở tầng thư viện.
+async fn users_last_admin_guard(pool: &SqlitePool, admin: i64) -> bool {
+    let other = sqlx::query_scalar!(
+        r#"SELECT id AS "id!" FROM users WHERE id <> ? LIMIT 1"#,
+        admin
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    matches!(
+        fm_server::users::set_role(pool, admin, fm_server::users::Role::Viewer, other, 0).await,
+        Err(fm_server::users::UserError::LastAdmin)
+    )
+}

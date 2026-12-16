@@ -131,6 +131,13 @@ Chi tiết thao tác vận hành (bước 3.1):
 - **Thao tác hàng loạt**: danh sách máy có ô chọn ở mỗi dòng (và ô chọn tất cả) cùng các nút Làm mới / Cập nhật / Restart / Shutdown như trang máy. POST `/bulk` (`machine=<id>` lặp lại, tối đa 200 máy) luôn trả trang xác nhận trước (danh sách máy, máy nào offline, hạn chót), kể cả với Làm mới và Cập nhật; lệnh chỉ tạo khi POST lại với `confirm=1`, tham số và danh sách máy được kiểm tra lại. Có máy đã thu hồi thì từ chối cả lô. Mọi lệnh của lô được ghi trong một transaction: mỗi máy một dòng `commands` và một `command.create`, cộng một `command.bulk` (action, tham số, danh sách máy, `cmd_id`). Xong thì chuyển tới `/history`.
 - **Tìm máy theo phần mềm** (`/software?q=<tên>`, thêm `exact=1` để chỉ lấy đúng tên): tên được bỏ khoảng trắng và đổi chữ thường, so tiền tố bằng khoảng `name >= q AND name < q || U+10FFFF` (đúng tên: `< q || NUL`) để dùng index `packages(name)`; không dùng `LIKE '%…%'` vì không dùng được index. Hiện tối đa 500 dòng (gói, phiên bản, nguồn, máy, trạng thái) và số máy khớp.
 
+Vai trò và quản lý người dùng (bước 3.2):
+
+- `viewer` xem được mọi trang (danh sách, chi tiết, phần mềm, lịch sử, audit, cài agent) nhưng không thấy nút ra lệnh, ô sửa tag và phần thao tác hàng loạt; gửi thẳng POST vẫn nhận 403. Vai trò được đọc lại từ `users` ở mỗi yêu cầu, nên đổi vai trò có hiệu lực ngay.
+- `/users` (chỉ `admin`, `viewer` nhận 403): danh sách tài khoản (tên, vai trò, đã thiết lập TOTP chưa, lúc tạo); tạo tài khoản (tên 1–64 ký tự `[A-Za-z0-9._-]`, không trùng không phân biệt hoa thường) với mật khẩu tạm 20 ký tự do server sinh, hiện cho admin đúng một lần, không lưu, không log; tài khoản mới chưa có TOTP nên lần đăng nhập đầu phải đặt mật khẩu mới và quét mã. Đổi vai trò. Đặt lại mật khẩu (có bước xác nhận): mật khẩu tạm mới, xóa TOTP, hủy mọi session của tài khoản đó.
+- Không tự đổi vai trò hay đặt lại mật khẩu của chính mình ở trang này; không hạ admin cuối cùng. Chưa có xóa tài khoản (`commands.created_by` tham chiếu `users`).
+- Audit: `user.create` (tên, vai trò), `user.role` (cũ, mới), `user.reset`.
+
 Các crate chính: `axum` (HTTP và WebSocket), `rustls` (TLS và mTLS), `sqlx` với SQLite (truy vấn được kiểm tra lúc biên dịch, kèm migration), `askama` (template HTML), `rust-embed` (nhúng file tĩnh), `argon2` + `totp-rs` (đăng nhập).
 
 ## Giao thức agent – server
@@ -261,7 +268,7 @@ Chi tiết:
   - Đổi mật khẩu thì mọi session khác của tài khoản bị hủy. Đăng xuất xóa session trong DB.
   - Chống CSRF: ngoài `SameSite=Strict`, yêu cầu POST có header `Origin` khác `Host` bị từ chối (403).
   - Header: `Content-Security-Policy` chỉ cho script, style từ chính server (không script inline), `frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin` (không dùng `no-referrer`, vì khi đó trình duyệt gửi form với `Origin: null` và bị kiểm tra Origin chặn), trang HTML `Cache-Control: no-store`.
-  - Audit: `login`, `login.fail` (kèm bước và IP), `logout`, `user.setup`, `user.create`, `command.create` (kèm `cmd_id`, action, tham số, hạn chót), `command.bulk` (lô lệnh hàng loạt), `machine.tags` (tag cũ và mới).
+  - Audit: `login`, `login.fail` (kèm bước và IP), `logout`, `user.setup`, `user.create`, `command.create` (kèm `cmd_id`, action, tham số, hạn chót), `command.bulk` (lô lệnh hàng loạt), `machine.tags` (tag cũ và mới), `user.role`, `user.reset`.
 - Hai vai trò: `viewer` chỉ được xem, `admin` được ra lệnh.
 - Lệnh `reboot`, `shutdown`, và mọi thao tác hàng loạt đều phải xác nhận lần hai.
 - Mọi thao tác ghi vào `audit_log`, gồm ai, lúc nào, trên máy nào và tham số gì.
@@ -295,8 +302,8 @@ Lần chạy đầu, server tự tạo hai CA nội bộ (kênh agent và trang 
 
 **Backup và giám sát:**
 
-- Chạy `sqlite3 fm.db ".backup"` mỗi đêm qua systemd timer trên host, giữ 14 bản. Cách khác là dùng `litestream` để sao chép liên tục sang một nơi khác.
-- Thư mục CA (`/data/ca/` trong volume) phải backup riêng và cất ở nơi an toàn. Mất CA thì phải đăng ký lại toàn bộ máy.
+- `deploy/fm-backup.sh` chạy trên host mỗi đêm qua `fm-backup.timer` (02:30, lệch ngẫu nhiên tối đa 15 phút, `Persistent=true`): `sqlite3 fm.db ".backup"` (an toàn khi server đang chạy, WAL) ra file tạm, kiểm tra bằng `PRAGMA quick_check`, đổi tên thành `fm-<UTC>.db` trong `/var/backups/fm` (umask 077), rồi giữ 14 bản mới nhất. `fm.db` mặc định tìm trong volume Docker `deploy_fm-data` (`FM_VOLUME`, `FM_DB`, `FM_BACKUP_DIR`, `FM_KEEP` để đổi). Host cần gói `sqlite3`. Cách khác là dùng `litestream` để sao chép liên tục sang một nơi khác.
+- Thư mục CA (`/data/ca/` trong volume) không nằm trong backup hằng đêm: backup riêng một lần (tar + mã hóa đối xứng bằng gpg), cất ngoại tuyến ở hai nơi; hướng dẫn trong README. Mất CA thì phải đăng ký lại toàn bộ máy; lộ CA thì giả được server và máy trạm.
 - Server mở `/healthz` ở cả cổng 8443 và 443 để giám sát từ bên ngoài, và ghi log ra stdout. Image không có curl nên healthcheck của Compose là lệnh `fm-server healthcheck`: gọi `GET /healthz` trên cổng agent qua TLS (xác minh bằng `ca/ca.crt` với tên đầu tiên trong `FM_SERVER_NAMES`) và thử mở kết nối tới cổng 443.
 
 **Build:**

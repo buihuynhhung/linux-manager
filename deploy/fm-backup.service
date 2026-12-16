@@ -1,0 +1,13 @@
+[Unit]
+Description=Backup fm-server database (fm.db)
+After=docker.service
+Wants=docker.service
+
+[Service]
+Type=oneshot
+# Đổi đường dẫn nếu đặt script chỗ khác; biến môi trường xem đầu file script.
+ExecStart=/usr/local/sbin/fm-backup.sh
+# Environment=FM_VOLUME=deploy_fm-data
+# Environment=FM_BACKUP_DIR=/var/backups/fm
+Nice=10
+IOSchedulingClass=idle

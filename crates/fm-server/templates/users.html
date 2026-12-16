@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% block title %}Người dùng · Fleet manager{% endblock %}
+{% block content %}
+<h1>Người dùng</h1>
+<p class="muted small"><b>admin</b> được ra lệnh, sửa tag và quản lý người dùng; <b>viewer</b> chỉ được xem.</p>
+<table class="list">
+  <thead><tr><th>Tên đăng nhập</th><th>Vai trò</th><th>TOTP</th><th>Tạo lúc</th><th></th></tr></thead>
+  <tbody>
+  {% for u in users %}
+  <tr>
+    <td>{{ u.username }}{% if u.is_me %} <span class="muted small">(bạn)</span>{% endif %}</td>
+    <td>{% if u.is_me %}{{ u.role }}{% else %}
+      <form method="post" action="/users/{{ u.id }}/role" class="inline">
+        <select name="role" aria-label="Vai trò của {{ u.username }}">
+          <option value="admin"{% if u.role == "admin" %} selected{% endif %}>admin</option>
+          <option value="viewer"{% if u.role == "viewer" %} selected{% endif %}>viewer</option>
+        </select>
+        <button type="submit">Đổi</button>
+      </form>{% endif %}</td>
+    <td>{% if u.totp %}Đã thiết lập{% else %}<span class="muted">chưa đăng nhập lần đầu</span>{% endif %}</td>
+    <td>{% if let Some(t) = u.created_at %}<time datetime="{{ t.iso }}">{{ t.text }}</time>{% endif %}</td>
+    <td>{% if !u.is_me %}<form method="post" action="/users/{{ u.id }}/reset"><button type="submit" class="danger">Đặt lại mật khẩu…</button></form>{% endif %}</td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+
+<section class="card narrow-left">
+  <h2>Thêm người dùng</h2>
+  <form method="post" action="/users">
+    <label>Tên đăng nhập
+      <input type="text" name="username" required maxlength="64" pattern="[A-Za-z0-9._\-]+" autocomplete="off">
+    </label>
+    <label>Vai trò
+      <select name="role">
+        <option value="viewer" selected>viewer (chỉ xem)</option>
+        <option value="admin">admin</option>
+      </select>
+    </label>
+    <button type="submit">Tạo</button>
+  </form>
+  <p class="muted small">Server sinh mật khẩu tạm và hiện một lần. Lần đăng nhập đầu, người dùng phải đặt mật khẩu mới và quét mã TOTP.</p>
+</section>
+{% endblock %}
