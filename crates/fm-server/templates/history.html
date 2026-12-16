@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block title %}Lịch sử · Fleet manager{% endblock %}
+{% block content %}
+<h1>Lịch sử lệnh{% if let Some((id, host)) = machine %} · <a href="/machines/{{ id }}">{{ host }}</a>{% endif %}</h1>
+{% if machine.is_some() %}<p><a href="/history">← Mọi máy</a></p>{% endif %}
+{% if commands.is_empty() %}
+<p class="muted">Chưa có lệnh nào.</p>
+{% else %}
+<table class="list">
+  <thead><tr><th>Lúc tạo</th><th>Người tạo</th><th>Máy</th><th>Lệnh</th><th>Trạng thái</th><th>Xong lúc</th><th>Mã thoát</th><th></th></tr></thead>
+  <tbody>
+  {% for c in commands %}
+  <tr>
+    <td>{% if let Some(t) = c.created_at %}<time datetime="{{ t.iso }}">{{ t.text }}</time>{% endif %}</td>
+    <td>{{ c.user }}</td>
+    <td><a href="/machines/{{ c.machine_id }}">{{ c.hostname }}</a></td>
+    <td>{{ c.action }}</td>
+    <td><span class="badge {{ c.status_class }}">{{ c.status }}</span></td>
+    <td>{% if let Some(t) = c.finished_at %}<time datetime="{{ t.iso }}">{{ t.text }}</time>{% else %}<span class="muted">—</span>{% endif %}</td>
+    <td>{% if let Some(code) = c.exit_code %}{{ code }}{% else %}<span class="muted">—</span>{% endif %}</td>
+    <td><a href="/history/{{ c.id }}">log</a></td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% if commands.len() as i64 >= limit %}<p class="muted small">Chỉ hiện {{ limit }} lệnh mới nhất.</p>{% endif %}
+{% endif %}
+{% endblock %}

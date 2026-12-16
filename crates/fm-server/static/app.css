@@ -36,3 +36,17 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .qr { margin: .75rem 0; }
 .secret { font-size: 1rem; letter-spacing: .05em; overflow-wrap: anywhere; }
 ol.steps li { margin-bottom: 1rem; }
+.nav { display: flex; gap: 1rem; align-items: baseline; }
+.controls { display: flex; gap: .75rem; flex-wrap: wrap; margin-bottom: 1rem; }
+form.inline { display: flex; gap: .5rem; align-items: center; margin: 0; }
+.controls form { margin: 0; }
+select, textarea { padding: .45rem .6rem; border: 1px solid #cbd5e1; border-radius: 6px; font: inherit; }
+textarea { display: block; width: 100%; margin-top: .25rem; resize: vertical; }
+form.power { border-top: 1px solid var(--line); padding-top: 1rem; max-width: 520px; }
+form.power input[type=number] { width: 7rem; }
+button.danger { background: var(--err); border-color: var(--err); }
+.badge.err { background: var(--err); }
+.badge.run { background: #1d4ed8; }
+.pre { white-space: pre-wrap; }
+pre.log { background: #0f172a; color: #e2e8f0; padding: .75rem 1rem; border-radius: 6px; overflow: auto; max-height: 70vh; font-size: .85rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+code.detail { font-size: .8rem; overflow-wrap: anywhere; }

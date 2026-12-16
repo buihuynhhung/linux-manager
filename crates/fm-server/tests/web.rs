@@ -16,7 +16,7 @@ use fm_proto::{
 };
 use fm_server::auth::{self, LoginLimiter, PasswordHashing};
 use fm_server::pki::Ca;
-use fm_server::presence::StateStore;
+use fm_server::presence::{Registry, StateStore};
 use fm_server::state::SqliteStore;
 use fm_server::web::{self, WebState};
 use fm_server::{db, unix_now};
@@ -39,7 +39,7 @@ struct Web {
 async fn start_with(limiter: LoginLimiter) -> Web {
     let pool = db::open_in_memory().await.unwrap();
     let store = SqliteStore::new(pool.clone());
-    let mut state = WebState::new(pool.clone(), store.clone());
+    let mut state = WebState::new(pool.clone(), store.clone(), Registry::default());
     state.hashing = PasswordHashing::insecure_fast_for_tests().unwrap();
     state.limiter = limiter;
     let temp_password = auth::ensure_first_admin(&pool, &state.hashing, unix_now())
@@ -874,7 +874,7 @@ async fn https_with_the_web_ca_works_for_browsers() {
 
     let tls = web::tls_config(&web_ca, &["127.0.0.1".to_owned()], None).unwrap();
     let pool = db::open_in_memory().await.unwrap();
-    let state = WebState::new(pool.clone(), SqliteStore::new(pool));
+    let state = WebState::new(pool.clone(), SqliteStore::new(pool), Registry::default());
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(web::serve(listener, Some(tls), web::router(state)));
@@ -917,4 +917,280 @@ async fn https_with_the_web_ca_works_for_browsers() {
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
+}
+
+async fn commands_of(
+    web: &Web,
+    machine: i64,
+) -> Vec<(String, String, Option<String>, Option<i64>)> {
+    sqlx::query!(
+        "SELECT action, status, params_json, created_by FROM commands
+         WHERE machine_id = ? ORDER BY created_at, rowid",
+        machine
+    )
+    .fetch_all(&web.pool)
+    .await
+    .unwrap()
+    .into_iter()
+    .map(|r| (r.action, r.status, r.params_json, r.created_by))
+    .collect()
+}
+
+async fn admin_id(web: &Web) -> i64 {
+    sqlx::query_scalar!(r#"SELECT id AS "id!" FROM users WHERE username = 'admin'"#)
+        .fetch_one(&web.pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn refresh_and_update_buttons_queue_commands_with_audit() {
+    let web = start().await;
+    let (full, _) = first_login(&web).await;
+    let ws = add_machine(&web, "ws-01").await;
+    let path = format!("/machines/{ws}/commands");
+
+    let page = get(&web, &format!("/machines/{ws}"), Some(&full)).await;
+    assert!(page.body.contains("Điều khiển"));
+    assert!(page.body.contains("Chưa có lệnh nào."));
+
+    let r = post(&web, &path, Some(&full), &[("action", "refresh")]).await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.body);
+    assert_eq!(r.location(), format!("/machines/{ws}"));
+    let r = post(
+        &web,
+        &path,
+        Some(&full),
+        &[("action", "update"), ("mode", "security")],
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER);
+
+    let admin = admin_id(&web).await;
+    assert_eq!(
+        commands_of(&web, ws).await,
+        [
+            ("refresh".into(), "pending".into(), None, Some(admin)),
+            (
+                "update".into(),
+                "pending".into(),
+                Some(r#"{"mode":"security"}"#.into()),
+                Some(admin)
+            ),
+        ]
+    );
+    let audits = sqlx::query!(
+        "SELECT user_id, target FROM audit_log WHERE action = 'command.create' ORDER BY id"
+    )
+    .fetch_all(&web.pool)
+    .await
+    .unwrap();
+    assert_eq!(audits.len(), 2);
+    assert_eq!(audits[0].user_id, Some(admin));
+    assert_eq!(
+        audits[0].target.as_deref(),
+        Some(format!("machine:{ws}").as_str())
+    );
+
+    let page = get(&web, &format!("/machines/{ws}"), Some(&full)).await;
+    assert!(page.body.contains("Làm mới inventory"));
+    assert!(page.body.contains("Cập nhật bản vá bảo mật"));
+    assert!(page.body.contains("Đang chờ"));
+
+    // Lệnh không có trong danh sách cố định bị từ chối.
+    let r = post(&web, &path, Some(&full), &[("action", "shell")]).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    let r = post(
+        &web,
+        &path,
+        Some(&full),
+        &[("action", "update"), ("mode", "x")],
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    assert_eq!(commands_of(&web, ws).await.len(), 2);
+}
+
+#[tokio::test]
+async fn restart_and_shutdown_need_a_second_confirmation() {
+    let web = start().await;
+    let (full, _) = first_login(&web).await;
+    let ws = add_machine(&web, "ws-02").await;
+    let path = format!("/machines/{ws}/commands");
+    let fields = [
+        ("action", "reboot"),
+        ("delay_min", "5"),
+        ("message", "Lưu bài \"gấp\"\r\n<b>nhé</b>"),
+    ];
+
+    // Bước 1: chỉ hiện trang xác nhận, chưa tạo lệnh.
+    let r = post(&web, &path, Some(&full), &fields).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert!(r.body.contains("Khởi động lại máy ws-02?"));
+    assert!(r.body.contains(r#"name="confirm" value="1""#));
+    assert!(r.body.contains("Máy đang offline"));
+    assert!(!r.body.contains("<b>nhé"), "message is escaped");
+    assert!(commands_of(&web, ws).await.is_empty());
+
+    // Bước 2: xác nhận.
+    let mut confirmed = fields.to_vec();
+    confirmed.push(("confirm", "1"));
+    let r = post(&web, &path, Some(&full), &confirmed).await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.body);
+    let cmds = commands_of(&web, ws).await;
+    assert_eq!(cmds.len(), 1);
+    assert_eq!(cmds[0].0, "reboot");
+    let params: serde_json::Value = serde_json::from_str(cmds[0].2.as_deref().unwrap()).unwrap();
+    assert_eq!(params["delay_min"], 5);
+    assert_eq!(params["message"], "Lưu bài \"gấp\"\n<b>nhé</b>");
+
+    // Ngoài phạm vi 0–30 phút: từ chối, kể cả ở bước xác nhận.
+    for delay in ["31", "-1", "abc"] {
+        let r = post(
+            &web,
+            &path,
+            Some(&full),
+            &[
+                ("action", "shutdown"),
+                ("delay_min", delay),
+                ("confirm", "1"),
+            ],
+        )
+        .await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "delay {delay}");
+    }
+    let long = "x".repeat(501);
+    let r = post(
+        &web,
+        &path,
+        Some(&full),
+        &[
+            ("action", "shutdown"),
+            ("delay_min", "0"),
+            ("message", &long),
+            ("confirm", "1"),
+        ],
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    assert_eq!(commands_of(&web, ws).await.len(), 1);
+}
+
+#[tokio::test]
+async fn commands_need_admin_login_and_a_live_machine() {
+    let web = start().await;
+    let (full, _) = first_login(&web).await;
+    let ws = add_machine(&web, "ws-03").await;
+    let path = format!("/machines/{ws}/commands");
+
+    let r = post(&web, &path, None, &[("action", "refresh")]).await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER);
+    assert_eq!(r.location(), "/login");
+
+    sqlx::query!("UPDATE users SET role = 'viewer'")
+        .execute(&web.pool)
+        .await
+        .unwrap();
+    let r = post(&web, &path, Some(&full), &[("action", "refresh")]).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    sqlx::query!("UPDATE users SET role = 'admin'")
+        .execute(&web.pool)
+        .await
+        .unwrap();
+
+    let r = post(
+        &web,
+        "/machines/9999/commands",
+        Some(&full),
+        &[("action", "refresh")],
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    sqlx::query!(
+        "UPDATE machines SET cert_fingerprint = NULL WHERE id = ?",
+        ws
+    )
+    .execute(&web.pool)
+    .await
+    .unwrap();
+    let r = post(&web, &path, Some(&full), &[("action", "refresh")]).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "revoked machine");
+    assert!(commands_of(&web, ws).await.is_empty());
+}
+
+#[tokio::test]
+async fn history_shows_who_what_where_when_result_and_log() {
+    let web = start().await;
+    let (full, _) = first_login(&web).await;
+    let ws = add_machine(&web, "ws-<04>").await;
+    let other = add_machine(&web, "ws-05").await;
+    let path = format!("/machines/{ws}/commands");
+    post(
+        &web,
+        &path,
+        Some(&full),
+        &[("action", "update"), ("mode", "all")],
+    )
+    .await;
+    post(
+        &web,
+        &format!("/machines/{other}/commands"),
+        Some(&full),
+        &[("action", "refresh")],
+    )
+    .await;
+    let id = sqlx::query_scalar!(
+        r#"SELECT id AS "id!" FROM commands WHERE machine_id = ?"#,
+        ws
+    )
+    .fetch_one(&web.pool)
+    .await
+    .unwrap();
+    sqlx::query!(
+        "UPDATE commands SET status = 'failed', finished_at = ?, exit_code = 100,
+                log = '$ apt-get update\nE: <oops>' WHERE id = ?",
+        1_765_800_000_i64,
+        id
+    )
+    .execute(&web.pool)
+    .await
+    .unwrap();
+
+    let page = get(&web, "/history", Some(&full)).await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert!(page.body.contains("admin"));
+    assert!(page.body.contains("ws-&#60;04&#62;") || page.body.contains("ws-&lt;04&gt;"));
+    assert!(!page.body.contains("ws-<04>"));
+    assert!(page.body.contains("Cập nhật tất cả"));
+    assert!(page.body.contains("Lỗi"));
+    assert!(page.body.contains(">100<"));
+    assert!(page.body.contains("Làm mới inventory"));
+    assert!(page.body.contains(&format!("/history/{id}")));
+
+    // Lọc theo máy.
+    let page = get(&web, &format!("/history?machine={other}"), Some(&full)).await;
+    assert!(page.body.contains("Làm mới inventory"));
+    assert!(!page.body.contains("Cập nhật tất cả"));
+
+    let detail = get(&web, &format!("/history/{id}"), Some(&full)).await;
+    assert_eq!(detail.status, StatusCode::OK);
+    assert!(
+        detail.body.contains("$ apt-get update\nE: &#60;oops&#62;")
+            || detail.body.contains("$ apt-get update\nE: &lt;oops&gt;"),
+        "{}",
+        detail.body
+    );
+    assert_eq!(
+        get(&web, "/history/not-a-uuid", Some(&full)).await.status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        get(&web, "/history", None).await.status,
+        StatusCode::SEE_OTHER
+    );
+
+    let audit = get(&web, "/audit", Some(&full)).await;
+    assert_eq!(audit.status, StatusCode::OK);
+    assert!(audit.body.contains("command.create"));
+    assert!(audit.body.contains("user.setup"));
 }

@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block title %}Xác nhận · Fleet manager{% endblock %}
+{% block content %}
+<section class="card narrow">
+  <h1>{{ title }}</h1>
+  <dl>
+    <dt>Chờ</dt><dd>{% if delay_min == 0 %}không chờ, thực hiện ngay{% else %}{{ delay_min }} phút{% endif %}</dd>
+    <dt>Lời nhắn</dt><dd class="pre">{% if message.is_empty() %}<span class="muted">(mặc định) Hãy lưu công việc đang làm.</span>{% else %}{{ message }}{% endif %}</dd>
+  </dl>
+  {% if !online %}<p class="error">Máy đang offline. Lệnh sẽ chờ và chạy khi máy kết nối lại trong vòng {{ ttl_min }} phút; quá hạn thì bị hủy.</p>{% endif %}
+  <form method="post" action="/machines/{{ machine_id }}/commands">
+    <input type="hidden" name="action" value="{{ action }}">
+    <input type="hidden" name="delay_min" value="{{ delay_min }}">
+    <input type="hidden" name="message" value="{{ message }}">
+    <input type="hidden" name="confirm" value="1">
+    <button type="submit" class="danger">Xác nhận</button>
+    <a href="/machines/{{ machine_id }}">Hủy</a>
+  </form>
+</section>
+{% endblock %}

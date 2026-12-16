@@ -1,6 +1,7 @@
 //! Trang quản lý ở cổng 443: HTML render phía server (askama) + htmx, file
 //! tĩnh nhúng vào binary (rust-embed), cập nhật online/offline qua SSE.
 
+mod commands;
 mod login;
 mod machines;
 mod session;
@@ -29,6 +30,7 @@ use tokio_rustls::TlsAcceptor;
 
 use crate::auth::{LoginLimiter, PasswordHashing};
 use crate::pki::Ca;
+use crate::presence::Registry;
 use crate::state::SqliteStore;
 
 pub use session::SESSION_COOKIE;
@@ -41,13 +43,17 @@ pub struct WebState {
     pub store: SqliteStore,
     pub hashing: PasswordHashing,
     pub limiter: LoginLimiter,
+    /// Kết nối agent đang mở (dùng chung với gateway), để lệnh mới được gửi
+    /// ngay khi máy online.
+    pub registry: Registry,
 }
 
 impl WebState {
-    pub fn new(pool: SqlitePool, store: SqliteStore) -> Self {
+    pub fn new(pool: SqlitePool, store: SqliteStore, registry: Registry) -> Self {
         Self {
             pool,
             store,
+            registry,
             hashing: PasswordHashing::default(),
             limiter: LoginLimiter::default(),
         }
@@ -102,6 +108,13 @@ pub fn router(state: WebState) -> Router {
         .route("/machines/{id}/row", get(machines::row))
         .route("/machines/{id}/status", get(machines::status))
         .route("/machines/{id}/packages", get(machines::packages))
+        .route(
+            "/machines/{id}/commands",
+            get(commands::recent).post(commands::create),
+        )
+        .route("/history", get(commands::history))
+        .route("/history/{cmd_id}", get(commands::command_detail))
+        .route("/audit", get(commands::audit))
         .route("/events", get(machines::events))
         .route("/login", get(login::login_page).post(login::login_submit))
         .route(

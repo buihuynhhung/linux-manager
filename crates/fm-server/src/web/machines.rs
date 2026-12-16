@@ -26,7 +26,7 @@ pub struct TimeView {
     pub text: String,
 }
 
-fn time_view(ts: i64) -> Option<TimeView> {
+pub(crate) fn time_view(ts: i64) -> Option<TimeView> {
     let dt = time::OffsetDateTime::from_unix_timestamp(ts).ok()?;
     let iso = format!(
         "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
@@ -104,7 +104,7 @@ struct RowTpl {
     row: MachineRow,
 }
 
-fn render(tpl: impl Template) -> Response {
+pub(crate) fn render(tpl: impl Template) -> Response {
     match tpl.render() {
         Ok(html) => Html(html).into_response(),
         Err(err) => internal_error(err),
@@ -236,6 +236,7 @@ struct DetailTpl {
     live: Option<LiveView>,
     inv: Option<InventoryView>,
     packages: PackagesTpl,
+    recent: super::commands::RecentTpl,
 }
 
 fn parse_json<T: serde::de::DeserializeOwned>(id: i64, what: &str, json: &str) -> Option<T> {
@@ -426,6 +427,7 @@ async fn load_detail(state: &WebState, id: i64, user: String) -> anyhow::Result<
         live,
         inv,
         packages: query_packages(state, id, "").await?,
+        recent: super::commands::recent_tpl(state, id).await?,
     }))
 }
 
