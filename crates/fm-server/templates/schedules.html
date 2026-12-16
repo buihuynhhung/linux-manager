@@ -1,0 +1,82 @@
+{% extends "base.html" %}
+{% block title %}Lịch bảo trì · Fleet manager{% endblock %}
+{% block content %}
+<h1>Lịch bảo trì</h1>
+<p class="muted small">Đến giờ, server tạo lệnh cho các máy đã chọn, nhân danh người tạo lịch. Máy offline thì lệnh chờ như lệnh bấm tay. Server tắt lúc đến giờ thì chỉ chạy bù trong 10 phút.</p>
+<div class="table-wrap">
+<table class="list">
+  <thead><tr><th>Tên</th><th>Lệnh</th><th>Máy</th><th>Ngày</th><th>Giờ</th><th>Lần tới</th><th>Lần gần nhất</th><th>Người tạo</th><th>Trạng thái</th>{% if is_admin %}<th></th>{% endif %}</tr></thead>
+  <tbody>
+  {% for s in schedules %}
+  <tr>
+    <td>{{ s.name }}</td>
+    <td>{% if s.danger %}<span class="badge warn">{{ s.action }}</span>{% else %}{{ s.action }}{% endif %}</td>
+    <td>{{ s.target }}</td>
+    <td>{{ s.days }}</td>
+    <td>{{ s.time }}</td>
+    <td>{% if let Some(t) = s.next_run %}<time datetime="{{ t.iso }}">{{ t.text }}</time>{% else %}<span class="muted">—</span>{% endif %}</td>
+    <td>{% if let Some(t) = s.last_run %}<time datetime="{{ t.iso }}">{{ t.text }}</time>{% else %}<span class="muted">chưa chạy</span>{% endif %}</td>
+    <td>{{ s.user }}</td>
+    <td>{% if s.enabled %}<span class="badge on">Đang bật</span>{% else %}<span class="badge off">Tắt</span>{% endif %}</td>
+    {% if is_admin %}<td class="actions">
+      <form method="post" action="/schedules/{{ s.id }}/toggle" class="inline">
+        <input type="hidden" name="enabled" value="{% if s.enabled %}0{% else %}1{% endif %}">
+        <button type="submit">{% if s.enabled %}Tắt{% else %}Bật{% endif %}</button>
+      </form>
+      <form method="post" action="/schedules/{{ s.id }}/delete" class="inline">
+        <button type="submit" class="danger">Xóa</button>
+      </form>
+    </td>{% endif %}
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% if schedules.is_empty() %}<p class="muted">Chưa có lịch nào.</p>{% endif %}
+
+{% if is_admin %}
+<section class="card narrow-left">
+  <h2>Thêm lịch</h2>
+  <form method="post" action="/schedules" data-tz>
+    <input type="hidden" name="tz" value="">
+    <label>Tên
+      <input type="text" name="name" required maxlength="60" placeholder="Vá bảo mật tối thứ Sáu">
+    </label>
+    <label>Lệnh
+      <select name="action">
+        <option value="update">Cập nhật</option>
+        <option value="refresh">Làm mới inventory</option>
+        <option value="reboot">Khởi động lại</option>
+        <option value="shutdown">Tắt máy</option>
+      </select>
+    </label>
+    <label>Kiểu cập nhật <span class="muted small">(chỉ dùng cho Cập nhật)</span>
+      <select name="mode">
+        <option value="security">Chỉ bản vá bảo mật</option>
+        <option value="all">Tất cả (apt + snap)</option>
+      </select>
+    </label>
+    <label>Chờ (phút, 0–30) <span class="muted small">(Khởi động lại / Tắt máy)</span>
+      <input type="number" name="delay_min" min="0" max="30" value="5">
+    </label>
+    <label>Lời nhắn cho người đang dùng máy <span class="muted small">(Khởi động lại / Tắt máy)</span>
+      <textarea name="message" maxlength="500" rows="2" placeholder="Hãy lưu công việc đang làm."></textarea>
+    </label>
+    <label>Máy
+      <select name="tag">
+        <option value="">Tất cả máy</option>
+        {% for t in tags %}<option value="{{ t }}">Tag {{ t }}</option>{% endfor %}
+      </select>
+    </label>
+    <fieldset class="days">
+      <legend>Ngày trong tuần</legend>
+      {% for d in days %}<label class="check"><input type="checkbox" name="day" value="{{ d.value }}"> {{ d.label }}</label>{% endfor %}
+    </fieldset>
+    <label>Giờ (theo giờ máy tính của bạn)
+      <input type="time" name="time" required value="22:00">
+    </label>
+    <button type="submit">Tiếp tục…</button>
+  </form>
+</section>
+{% endif %}
+{% endblock %}

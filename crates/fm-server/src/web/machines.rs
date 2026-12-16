@@ -456,7 +456,7 @@ async fn query_rows(
 
 /// Mọi tag đang dùng (cho bộ lọc), sắp theo tên. Dưới 50 máy nên gom ở Rust
 /// (macro của sqlx không suy được kiểu cột của `json_each`).
-async fn all_tags(state: &WebState) -> sqlx::Result<Vec<String>> {
+pub(super) async fn all_tags(state: &WebState) -> sqlx::Result<Vec<String>> {
     let rows = sqlx::query!(
         r#"SELECT id AS "id!", tags FROM machines WHERE cert_fingerprint IS NOT NULL"#
     )

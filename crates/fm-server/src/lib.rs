@@ -12,6 +12,7 @@ pub mod healthcheck;
 pub mod pki;
 pub mod presence;
 pub mod revoke;
+pub mod schedules;
 pub mod state;
 pub mod tags;
 pub mod users;

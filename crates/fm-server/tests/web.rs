@@ -2145,10 +2145,13 @@ async fn csv_exports_follow_the_filters() {
     let a = add_machine(&web, "=evil,host").await;
     web.store.online(a, &hello("ws-a")).await.unwrap();
     // Hostname lạ (hello không cho, nhưng dữ liệu cũ hay sửa tay có thể có).
-    sqlx::query!("UPDATE machines SET hostname = '=evil,host' WHERE id = ?", a)
-        .execute(&web.pool)
-        .await
-        .unwrap();
+    sqlx::query!(
+        "UPDATE machines SET hostname = '=evil,host' WHERE id = ?",
+        a
+    )
+    .execute(&web.pool)
+    .await
+    .unwrap();
     web.store.inventory(a, &sample_inventory()).await.unwrap();
     let b = add_machine(&web, "ws-b").await;
     web.store.inventory(b, &sample_inventory()).await.unwrap();
@@ -2288,4 +2291,150 @@ async fn history_and_audit_filter_and_paginate() {
     assert_eq!(a.body.matches("<td>command.create</td>").count(), 1);
     let a = get(&web, "/audit?action=user.setup", Some(&full)).await;
     assert_eq!(a.body.matches("<td>user.setup</td>").count(), 1);
+}
+
+#[tokio::test]
+async fn schedules_need_confirmation_and_are_audited() {
+    let web = start().await;
+    let (full, _) = first_login(&web).await;
+    let a = add_machine(&web, "ws-ketoan-01").await;
+    add_machine(&web, "ws-kho-01").await;
+    sqlx::query!(
+        r#"UPDATE machines SET tags = '["Kế toán"]' WHERE id = ?"#,
+        a
+    )
+    .execute(&web.pool)
+    .await
+    .unwrap();
+
+    let page = get(&web, "/schedules", Some(&full)).await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert!(page.body.contains("Chưa có lịch nào."));
+    assert!(page.body.contains(r#"<option value="Kế toán">"#));
+
+    let fields = [
+        ("tz", "420"),
+        ("name", "Restart tối thứ Sáu"),
+        ("action", "reboot"),
+        ("mode", "security"),
+        ("delay_min", "10"),
+        ("message", "Lưu bài nhé"),
+        ("tag", "Kế toán"),
+        ("day", "4"),
+        ("day", "5"),
+        ("time", "22:30"),
+    ];
+    // Bước một chỉ hiện trang xác nhận.
+    let r = post(&web, "/schedules", Some(&full), &fields).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert!(r.body.contains("Tạo lịch “Restart tối thứ Sáu”?"));
+    assert!(r.body.contains("Các máy có tag Kế toán (hiện có 1 máy)"));
+    assert!(r.body.contains("T6, T7"));
+    assert!(r.body.contains("22:30 (UTC+07:00)"));
+    assert!(r.body.contains(r#"name="confirm" value="1""#));
+    let count = sqlx::query_scalar!("SELECT COUNT(*) FROM schedules")
+        .fetch_one(&web.pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 0);
+
+    // Tham số sai bị từ chối ở cả bước xác nhận.
+    let mut bad = fields.to_vec();
+    bad.push(("confirm", "1"));
+    bad[4] = ("delay_min", "45");
+    let r = post(&web, "/schedules", Some(&full), &bad).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+
+    let mut ok = fields.to_vec();
+    ok.push(("confirm", "1"));
+    let r = post(&web, "/schedules", Some(&full), &ok).await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.body);
+    assert_eq!(r.location(), "/schedules");
+    let s = sqlx::query!(
+        r#"SELECT id AS "id!", action, params_json, tag, weekdays, time_min, tz_offset_min,
+                  enabled, created_by FROM schedules"#
+    )
+    .fetch_one(&web.pool)
+    .await
+    .unwrap();
+    assert_eq!(s.action, "reboot");
+    assert_eq!(
+        s.params_json.as_deref(),
+        Some(r#"{"delay_min":10,"message":"Lưu bài nhé"}"#)
+    );
+    assert_eq!(s.tag.as_deref(), Some("Kế toán"));
+    assert_eq!((s.weekdays, s.time_min, s.tz_offset_min), (48, 1350, 420));
+    assert_eq!(s.enabled, 1);
+    assert_eq!(s.created_by, admin_id(&web).await);
+
+    let page = get(&web, "/schedules", Some(&full)).await;
+    assert!(page.body.contains("Restart tối thứ Sáu"));
+    assert!(page.body.contains("Khởi động lại · chờ 10 phút"));
+    assert!(page.body.contains("Đang bật"));
+
+    let path = format!("/schedules/{}/toggle", s.id);
+    let r = post(&web, &path, Some(&full), &[("enabled", "0")]).await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER);
+    let enabled = sqlx::query_scalar!("SELECT enabled FROM schedules WHERE id = ?", s.id)
+        .fetch_one(&web.pool)
+        .await
+        .unwrap();
+    assert_eq!(enabled, 0);
+    let r = post(
+        &web,
+        "/schedules/999/toggle",
+        Some(&full),
+        &[("enabled", "1")],
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+
+    // Viewer chỉ xem.
+    sqlx::query!("UPDATE users SET role = 'viewer'")
+        .execute(&web.pool)
+        .await
+        .unwrap();
+    let page = get(&web, "/schedules", Some(&full)).await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert!(page.body.contains("Restart tối thứ Sáu"));
+    assert!(!page.body.contains("Thêm lịch"));
+    assert!(!page.body.contains("/toggle"));
+    assert_eq!(
+        post(&web, "/schedules", Some(&full), &ok).await.status,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        post(&web, &path, Some(&full), &[("enabled", "1")])
+            .await
+            .status,
+        StatusCode::FORBIDDEN
+    );
+    let del = format!("/schedules/{}/delete", s.id);
+    assert_eq!(
+        post(&web, &del, Some(&full), &[]).await.status,
+        StatusCode::FORBIDDEN
+    );
+    sqlx::query!("UPDATE users SET role = 'admin'")
+        .execute(&web.pool)
+        .await
+        .unwrap();
+
+    let r = post(&web, &del, Some(&full), &[]).await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER);
+    let count = sqlx::query_scalar!("SELECT COUNT(*) FROM schedules")
+        .fetch_one(&web.pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 0);
+
+    let audit: Vec<String> = sqlx::query_scalar!(
+        "SELECT action FROM audit_log WHERE action LIKE 'schedule.%' ORDER BY id"
+    )
+    .fetch_all(&web.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        audit,
+        ["schedule.create", "schedule.toggle", "schedule.delete"]
+    );
 }
