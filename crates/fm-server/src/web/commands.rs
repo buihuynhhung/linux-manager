@@ -349,9 +349,20 @@ struct MessageTpl {
 }
 
 fn message_page(status: StatusCode, user: &AuthUser, text: &str, back: String) -> Response {
+    error_page(status, user, "Không tạo được lệnh", text, back)
+}
+
+/// Trang báo lỗi cho người dùng, có liên kết quay lại.
+pub(crate) fn error_page(
+    status: StatusCode,
+    user: &AuthUser,
+    title: &str,
+    text: &str,
+    back: String,
+) -> Response {
     let mut resp = render(MessageTpl {
         user: user.username.clone(),
-        title: "Không tạo được lệnh".into(),
+        title: title.to_owned(),
         text: text.to_owned(),
         back,
     });
@@ -428,6 +439,184 @@ pub async fn create(
     }
 }
 
+/// Số máy tối đa trong một thao tác hàng loạt.
+const BULK_MAX: usize = 200;
+
+#[derive(Debug, Clone)]
+pub struct BulkMachine {
+    pub id: i64,
+    pub hostname: String,
+    pub online: bool,
+}
+
+#[derive(Template)]
+#[template(path = "bulk_confirm.html")]
+struct BulkConfirmTpl {
+    user: String,
+    title: String,
+    machines: Vec<BulkMachine>,
+    offline: usize,
+    ttl: String,
+    action: String,
+    mode: String,
+    is_power: bool,
+    delay_min: u8,
+    message: String,
+}
+
+/// Form hàng loạt: các trường của [`CommandForm`] cộng nhiều `machine=<id>`.
+fn parse_bulk(pairs: Vec<(String, String)>) -> Result<(Vec<i64>, CommandForm), String> {
+    let mut ids: Vec<i64> = Vec::new();
+    let mut form = CommandForm {
+        action: String::new(),
+        mode: String::new(),
+        delay_min: String::new(),
+        message: String::new(),
+        confirm: String::new(),
+    };
+    for (key, value) in pairs {
+        match key.as_str() {
+            "machine" => {
+                let id: i64 = value
+                    .trim()
+                    .parse()
+                    .map_err(|_| "Danh sách máy không hợp lệ.".to_owned())?;
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+            "action" => form.action = value,
+            "mode" => form.mode = value,
+            "delay_min" => form.delay_min = value,
+            "message" => form.message = value,
+            "confirm" => form.confirm = value,
+            _ => {}
+        }
+    }
+    if ids.is_empty() {
+        return Err("Chọn ít nhất một máy.".into());
+    }
+    if ids.len() > BULK_MAX {
+        return Err(format!("Tối đa {BULK_MAX} máy mỗi lần."));
+    }
+    Ok((ids, form))
+}
+
+fn ttl_text(secs: i64) -> String {
+    if secs % 3600 == 0 {
+        format!("{} giờ", secs / 3600)
+    } else {
+        format!("{} phút", secs / 60)
+    }
+}
+
+/// Gửi cùng một lệnh tới nhiều máy. Mọi lệnh hàng loạt (kể cả Làm mới và
+/// Cập nhật) phải qua bước xác nhận lần hai; lệnh chỉ được tạo khi POST lại
+/// với `confirm=1`, và tham số được kiểm tra lại ở cả hai bước.
+pub async fn bulk(
+    user: AuthUser,
+    State(state): State<WebState>,
+    Form(pairs): Form<Vec<(String, String)>>,
+) -> Response {
+    let back = "/".to_owned();
+    if user.role != "admin" {
+        return message_page(
+            StatusCode::FORBIDDEN,
+            &user,
+            "Tài khoản này chỉ được xem, không được ra lệnh.",
+            back,
+        );
+    }
+    let (ids, form) = match parse_bulk(pairs) {
+        Ok(v) => v,
+        Err(msg) => return message_page(StatusCode::BAD_REQUEST, &user, &msg, back),
+    };
+    let action = match parse_form(&form) {
+        Ok(a) => a,
+        Err(msg) => return message_page(StatusCode::BAD_REQUEST, &user, &msg, back),
+    };
+
+    let mut machines = Vec::with_capacity(ids.len());
+    for &id in &ids {
+        match sqlx::query!(
+            "SELECT hostname, online FROM machines WHERE id = ? AND cert_fingerprint IS NOT NULL",
+            id
+        )
+        .fetch_optional(&state.pool)
+        .await
+        {
+            Ok(Some(m)) => machines.push(BulkMachine {
+                id,
+                hostname: m.hostname,
+                online: m.online != 0,
+            }),
+            Ok(None) => {
+                return message_page(
+                    StatusCode::BAD_REQUEST,
+                    &user,
+                    "Có máy đã bị thu hồi hoặc không tồn tại. Tải lại danh sách rồi chọn lại.",
+                    back,
+                );
+            }
+            Err(err) => return internal_error(err),
+        }
+    }
+
+    if form.confirm != "1" {
+        let value = serde_json::to_value(&action).unwrap_or_default();
+        let name = value["action"].as_str().unwrap_or_default().to_owned();
+        let params = value.get("params").map(ToString::to_string);
+        let (is_power, delay_min, message) = match &action {
+            Action::Reboot(p) | Action::Shutdown(p) => {
+                (true, p.delay_min.get(), p.message.as_str().to_owned())
+            }
+            _ => (false, 0, String::new()),
+        };
+        machines.sort_by_key(|m| m.hostname.to_lowercase());
+        return render(BulkConfirmTpl {
+            user: user.username,
+            title: format!(
+                "{} trên {} máy?",
+                describe(&name, params.as_deref()),
+                machines.len()
+            ),
+            offline: machines.iter().filter(|m| !m.online).count(),
+            machines,
+            ttl: ttl_text(default_ttl(&action)),
+            mode: match &action {
+                Action::Update(p) => match p.mode {
+                    UpdateMode::Security => "security".into(),
+                    UpdateMode::All => "all".into(),
+                },
+                _ => String::new(),
+            },
+            action: name,
+            is_power,
+            delay_min,
+            message,
+        });
+    }
+
+    match commands::create_many(
+        &state.pool,
+        &state.registry,
+        &ids,
+        &action,
+        Actor::User(user.id),
+        unix_now(),
+    )
+    .await
+    {
+        Ok(_) => {
+            for &id in &ids {
+                state.store.notify(id);
+            }
+            Redirect::to("/history").into_response()
+        }
+        Err(err) => internal_error(err),
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct AuditView {
     pub ts: Option<TimeView>,
@@ -476,6 +665,8 @@ pub async fn audit(user: AuthUser, State(state): State<WebState>) -> Response {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
     use super::*;
 
     fn form(action: &str, mode: &str, delay: &str, message: &str) -> CommandForm {
@@ -513,6 +704,31 @@ mod tests {
         };
         assert_eq!(p.delay_min.get(), 5);
         assert_eq!(p.message.as_str(), "Lưu bài\nnhé");
+    }
+
+    fn pairs(p: &[(&str, &str)]) -> Vec<(String, String)> {
+        p.iter().map(|(k, v)| ((*k).into(), (*v).into())).collect()
+    }
+
+    #[test]
+    fn bulk_form_is_validated() {
+        let (ids, f) = parse_bulk(pairs(&[
+            ("machine", "3"),
+            ("machine", "1"),
+            ("machine", "3"),
+            ("action", "refresh"),
+        ]))
+        .unwrap();
+        assert_eq!(ids, [3, 1]);
+        assert_eq!(f.action, "refresh");
+        assert!(parse_bulk(pairs(&[("action", "refresh")])).is_err());
+        assert!(parse_bulk(pairs(&[("machine", "x"), ("action", "refresh")])).is_err());
+        let many: Vec<(String, String)> = (0..201)
+            .map(|i| ("machine".to_owned(), i.to_string()))
+            .collect();
+        assert!(parse_bulk(many).is_err());
+        assert_eq!(ttl_text(15 * 60), "15 phút");
+        assert_eq!(ttl_text(24 * 3600), "24 giờ");
     }
 
     #[test]

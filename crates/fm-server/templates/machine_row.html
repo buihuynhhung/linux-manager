@@ -1,8 +1,10 @@
-<tr data-machine="{{ row.id }}" data-src="/machines/{{ row.id }}/row">
+<tr data-machine="{{ row.id }}" data-src="/machines/{{ row.id }}/row{{ qs }}">
+  <td class="pick"><input type="checkbox" name="machine" value="{{ row.id }}" form="bulk" aria-label="Chọn {{ row.hostname }}"></td>
   <td><a href="/machines/{{ row.id }}">{{ row.hostname }}</a></td>
   <td>{% if row.online %}<span class="badge on">Online</span>{% else %}<span class="badge off">Offline</span>{% endif %}</td>
   <td>{% if row.online %}<span class="muted">đang kết nối</span>{% else %}{% if let Some(t) = row.last_seen %}<time datetime="{{ t.iso }}">{{ t.text }}</time>{% else %}<span class="muted">chưa từng</span>{% endif %}{% endif %}</td>
   <td>{% if row.os.is_empty() %}<span class="muted">—</span>{% else %}{{ row.os }}{% endif %}</td>
   <td>{% if row.has_inventory %}{{ row.updates }}{% if row.security > 0 %} <span class="badge warn" title="Bản vá bảo mật">{{ row.security }} bảo mật</span>{% endif %}{% else %}<span class="muted">—</span>{% endif %}</td>
+  <td>{% for t in row.tags %}<a class="tag" href="/?tag={{ t|urlencode_strict }}">{{ t }}</a> {% endfor %}</td>
   <td>{% if row.reboot %}<span class="badge warn">Cần khởi động lại</span>{% endif %}</td>
 </tr>

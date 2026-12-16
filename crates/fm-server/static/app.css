@@ -50,3 +50,19 @@ button.danger { background: var(--err); border-color: var(--err); }
 .pre { white-space: pre-wrap; }
 pre.log { background: #0f172a; color: #e2e8f0; padding: .75rem 1rem; border-radius: 6px; overflow: auto; max-height: 70vh; font-size: .85rem; white-space: pre-wrap; overflow-wrap: anywhere; }
 code.detail { font-size: .8rem; overflow-wrap: anywhere; }
+.filters { display: flex; gap: 1rem; align-items: flex-end; flex-wrap: wrap; margin-bottom: 1rem; }
+.filters label { margin: 0; }
+.filters select { display: block; margin-top: .25rem; }
+.filters input[type=search] { margin-bottom: 0; min-width: 20rem; }
+label.check { display: flex; gap: .4rem; align-items: center; }
+input[type=checkbox] { display: inline-block; width: auto; margin: 0; }
+th.pick, td.pick { width: 2rem; }
+.tag { display: inline-block; padding: .05rem .5rem; border-radius: 999px; font-size: .8rem; background: #e0e7ff; color: #1e3a8a; text-decoration: none; }
+form.tags { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; margin: 0 0 1rem; }
+form.tags input { display: inline-block; width: auto; flex: 1 1 18rem; margin: 0; }
+.card.bulk { margin-top: 1rem; }
+.bulk .inline { display: flex; gap: .5rem; align-items: center; }
+.bulk .power { border-top: 1px solid var(--line); padding-top: 1rem; max-width: 520px; }
+.bulk .power input[type=number] { width: 7rem; }
+.card.wide { max-width: 640px; }
+form.confirm { margin-top: 1rem; display: flex; gap: 1rem; align-items: center; }

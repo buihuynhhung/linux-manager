@@ -124,6 +124,13 @@ Chi tiết màn hình điều khiển (bước 2.3):
 - Thẻ **Lệnh gần đây** (10 lệnh) trên trang máy tự tải lại qua SSE: server phát sự kiện `machine` khi lệnh được tạo, gửi, ack hoặc có kết quả.
 - `/history` (lọc theo máy bằng `?machine=<id>`): 200 lệnh mới nhất, gồm lúc tạo, người tạo, máy, lệnh, trạng thái, lúc xong, mã thoát. `/history/{cmd_id}`: chi tiết và log. `/audit`: 200 mục `audit_log` mới nhất.
 
+Chi tiết thao tác vận hành (bước 3.1):
+
+- **Tag**: `machines.tags` là mảng JSON chuỗi. Trang chi tiết máy có ô sửa tag (cách nhau bằng dấu phẩy; POST `/machines/{id}/tags`, chỉ `admin`). Mỗi tag được bỏ khoảng trắng hai đầu và gộp khoảng trắng giữa, tối đa 40 ký tự, không có ký tự điều khiển; tối đa 10 tag mỗi máy; tag trùng (không phân biệt hoa thường) chỉ giữ lần đầu. Ghi `audit_log` `machine.tags` kèm tag cũ và mới.
+- **Bộ lọc danh sách máy**: `/?status=online|offline&tag=<tag>` (tag khớp đúng, lọc bằng `json_each`). Giá trị lạ thì bỏ qua bộ lọc đó. Danh sách tag để chọn gom từ mọi máy chưa thu hồi. Dòng tải lại qua SSE mang theo bộ lọc (`/machines/{id}/row?…`) và trả rỗng khi máy không còn khớp. Máy chưa có trong bảng mà vừa khớp bộ lọc thì trang tải lại, trừ khi đang có máy được chọn.
+- **Thao tác hàng loạt**: danh sách máy có ô chọn ở mỗi dòng (và ô chọn tất cả) cùng các nút Làm mới / Cập nhật / Restart / Shutdown như trang máy. POST `/bulk` (`machine=<id>` lặp lại, tối đa 200 máy) luôn trả trang xác nhận trước (danh sách máy, máy nào offline, hạn chót), kể cả với Làm mới và Cập nhật; lệnh chỉ tạo khi POST lại với `confirm=1`, tham số và danh sách máy được kiểm tra lại. Có máy đã thu hồi thì từ chối cả lô. Mọi lệnh của lô được ghi trong một transaction: mỗi máy một dòng `commands` và một `command.create`, cộng một `command.bulk` (action, tham số, danh sách máy, `cmd_id`). Xong thì chuyển tới `/history`.
+- **Tìm máy theo phần mềm** (`/software?q=<tên>`, thêm `exact=1` để chỉ lấy đúng tên): tên được bỏ khoảng trắng và đổi chữ thường, so tiền tố bằng khoảng `name >= q AND name < q || U+10FFFF` (đúng tên: `< q || NUL`) để dùng index `packages(name)`; không dùng `LIKE '%…%'` vì không dùng được index. Hiện tối đa 500 dòng (gói, phiên bản, nguồn, máy, trạng thái) và số máy khớp.
+
 Các crate chính: `axum` (HTTP và WebSocket), `rustls` (TLS và mTLS), `sqlx` với SQLite (truy vấn được kiểm tra lúc biên dịch, kèm migration), `askama` (template HTML), `rust-embed` (nhúng file tĩnh), `argon2` + `totp-rs` (đăng nhập).
 
 ## Giao thức agent – server
@@ -254,7 +261,7 @@ Chi tiết:
   - Đổi mật khẩu thì mọi session khác của tài khoản bị hủy. Đăng xuất xóa session trong DB.
   - Chống CSRF: ngoài `SameSite=Strict`, yêu cầu POST có header `Origin` khác `Host` bị từ chối (403).
   - Header: `Content-Security-Policy` chỉ cho script, style từ chính server (không script inline), `frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin` (không dùng `no-referrer`, vì khi đó trình duyệt gửi form với `Origin: null` và bị kiểm tra Origin chặn), trang HTML `Cache-Control: no-store`.
-  - Audit: `login`, `login.fail` (kèm bước và IP), `logout`, `user.setup`, `user.create`, `command.create` (kèm `cmd_id`, action, tham số, hạn chót).
+  - Audit: `login`, `login.fail` (kèm bước và IP), `logout`, `user.setup`, `user.create`, `command.create` (kèm `cmd_id`, action, tham số, hạn chót), `command.bulk` (lô lệnh hàng loạt), `machine.tags` (tag cũ và mới).
 - Hai vai trò: `viewer` chỉ được xem, `admin` được ra lệnh.
 - Lệnh `reboot`, `shutdown`, và mọi thao tác hàng loạt đều phải xác nhận lần hai.
 - Mọi thao tác ghi vào `audit_log`, gồm ai, lúc nào, trên máy nào và tham số gì.

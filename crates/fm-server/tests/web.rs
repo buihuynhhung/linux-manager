@@ -1239,3 +1239,341 @@ async fn install_page_shows_download_commands_and_checksum() {
     assert!(page.body.contains("Server không có gói agent"));
     assert!(!page.body.contains("curl"));
 }
+
+async fn tags_of(web: &Web, id: i64) -> String {
+    sqlx::query_scalar!("SELECT tags FROM machines WHERE id = ?", id)
+        .fetch_one(&web.pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn tags_are_saved_with_audit_and_filter_the_list() {
+    let web = start().await;
+    let (full, _) = first_login(&web).await;
+    let a = add_machine(&web, "ws-ketoan-01").await;
+    let b = add_machine(&web, "ws-kho-01").await;
+    let c = add_machine(&web, "ws-ketoan-02").await;
+    web.store.online(a, &hello("ws-ketoan-01")).await.unwrap();
+
+    let r = post(
+        &web,
+        &format!("/machines/{a}/tags"),
+        Some(&full),
+        &[("tags", " Kế toán ,Tầng 3, kế toán")],
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.body);
+    assert_eq!(r.location(), format!("/machines/{a}"));
+    assert_eq!(tags_of(&web, a).await, r#"["Kế toán","Tầng 3"]"#);
+    for (id, tags) in [(b, "Kho, Tầng 1"), (c, "Kế toán")] {
+        let r = post(
+            &web,
+            &format!("/machines/{id}/tags"),
+            Some(&full),
+            &[("tags", tags)],
+        )
+        .await;
+        assert_eq!(r.status, StatusCode::SEE_OTHER);
+    }
+    let audit = sqlx::query!(
+        "SELECT user_id, target, detail FROM audit_log WHERE action = 'machine.tags' ORDER BY id"
+    )
+    .fetch_all(&web.pool)
+    .await
+    .unwrap();
+    assert_eq!(audit.len(), 3);
+    assert_eq!(audit[0].user_id, Some(admin_id(&web).await));
+    assert_eq!(
+        audit[0].target.as_deref(),
+        Some(format!("machine:{a}").as_str())
+    );
+    let detail: serde_json::Value =
+        serde_json::from_str(audit[0].detail.as_deref().unwrap()).unwrap();
+    assert_eq!(detail["old"], serde_json::json!([]));
+    assert_eq!(detail["new"], serde_json::json!(["Kế toán", "Tầng 3"]));
+
+    // Tag hiện ở trang máy và danh sách.
+    let d = get(&web, &format!("/machines/{a}"), Some(&full)).await;
+    assert!(d.body.contains(r#"value="Kế toán, Tầng 3""#));
+    let list = get(&web, "/", Some(&full)).await;
+    assert!(list.body.contains("/?tag=K%E1%BA%BF%20to%C3%A1n"));
+    assert!(list.body.contains(r#"<option value="Kho">"#));
+
+    // Lọc theo tag.
+    let r = get(&web, "/?tag=K%E1%BA%BF%20to%C3%A1n", Some(&full)).await;
+    assert!(r.body.contains("ws-ketoan-01") && r.body.contains("ws-ketoan-02"));
+    assert!(!r.body.contains("ws-kho-01"));
+    assert!(r.body.contains("2/3 máy khớp bộ lọc"));
+    // Lọc theo trạng thái, và kết hợp.
+    let r = get(&web, "/?status=online", Some(&full)).await;
+    assert!(r.body.contains("ws-ketoan-01") && !r.body.contains("ws-ketoan-02"));
+    let r = get(&web, "/?status=offline&tag=Kho", Some(&full)).await;
+    assert!(r.body.contains("ws-kho-01") && !r.body.contains("ws-ketoan"));
+    // Giá trị lạ: bỏ qua bộ lọc.
+    let r = get(&web, "/?status=weird", Some(&full)).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert!(r.body.contains("ws-kho-01") && r.body.contains("ws-ketoan-02"));
+
+    // Dòng tải lại qua SSE giữ bộ lọc: không còn khớp thì trả rỗng.
+    let r = get(&web, &format!("/machines/{b}/row?tag=Kho"), Some(&full)).await;
+    assert!(r.body.contains("ws-kho-01"));
+    assert!(r.body.contains(&format!("/machines/{b}/row?tag=Kho")));
+    let r = get(&web, &format!("/machines/{a}/row?tag=Kho"), Some(&full)).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert!(r.body.trim().is_empty());
+
+    // Xóa hết tag.
+    let r = post(
+        &web,
+        &format!("/machines/{c}/tags"),
+        Some(&full),
+        &[("tags", "")],
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER);
+    assert_eq!(tags_of(&web, c).await, "[]");
+
+    // Tag sai, máy không có, viewer: từ chối, không đổi gì.
+    let long = "x".repeat(41);
+    let r = post(
+        &web,
+        &format!("/machines/{a}/tags"),
+        Some(&full),
+        &[("tags", &long)],
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    let r = post(&web, "/machines/9999/tags", Some(&full), &[("tags", "x")]).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    sqlx::query!("UPDATE users SET role = 'viewer'")
+        .execute(&web.pool)
+        .await
+        .unwrap();
+    let r = post(
+        &web,
+        &format!("/machines/{a}/tags"),
+        Some(&full),
+        &[("tags", "x")],
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    assert_eq!(tags_of(&web, a).await, r#"["Kế toán","Tầng 3"]"#);
+}
+
+#[tokio::test]
+async fn bulk_commands_need_confirmation_and_are_audited() {
+    let web = start().await;
+    let (full, _) = first_login(&web).await;
+    let a = add_machine(&web, "ws-a").await;
+    let b = add_machine(&web, "ws-b").await;
+    let c = add_machine(&web, "ws-c").await;
+    web.store.online(a, &hello("ws-a")).await.unwrap();
+    let a_s = a.to_string();
+    let b_s = b.to_string();
+
+    // Bước 1: trang xác nhận, chưa tạo lệnh (kể cả Cập nhật).
+    let fields = [
+        ("machine", a_s.as_str()),
+        ("machine", b_s.as_str()),
+        ("action", "update"),
+        ("mode", "all"),
+        ("delay_min", "5"),
+        ("message", ""),
+    ];
+    let r = post(&web, "/bulk", Some(&full), &fields).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert!(r.body.contains("Cập nhật tất cả trên 2 máy?"));
+    assert!(r.body.contains("ws-a") && r.body.contains("ws-b") && !r.body.contains("ws-c"));
+    assert!(r.body.contains("1 máy đang offline"));
+    assert!(r.body.contains("24 giờ"));
+    assert!(r.body.contains(r#"name="confirm" value="1""#));
+    assert!(r.body.contains(r#"name="mode" value="all""#));
+    assert!(commands_of(&web, a).await.is_empty());
+
+    // Bước 2: xác nhận.
+    let mut confirmed = fields.to_vec();
+    confirmed.push(("confirm", "1"));
+    let r = post(&web, "/bulk", Some(&full), &confirmed).await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.body);
+    assert_eq!(r.location(), "/history");
+    let admin = admin_id(&web).await;
+    for id in [a, b] {
+        assert_eq!(
+            commands_of(&web, id).await,
+            [(
+                "update".into(),
+                "pending".into(),
+                Some(r#"{"mode":"all"}"#.into()),
+                Some(admin)
+            )]
+        );
+    }
+    assert!(commands_of(&web, c).await.is_empty());
+    let creates =
+        sqlx::query_scalar!("SELECT COUNT(*) FROM audit_log WHERE action = 'command.create'")
+            .fetch_one(&web.pool)
+            .await
+            .unwrap();
+    assert_eq!(creates, 2);
+    let bulk = sqlx::query!("SELECT user_id, detail FROM audit_log WHERE action = 'command.bulk'")
+        .fetch_all(&web.pool)
+        .await
+        .unwrap();
+    assert_eq!(bulk.len(), 1);
+    assert_eq!(bulk[0].user_id, Some(admin));
+    let detail: serde_json::Value =
+        serde_json::from_str(bulk[0].detail.as_deref().unwrap()).unwrap();
+    assert_eq!(detail["machines"], serde_json::json!([a, b]));
+    assert_eq!(detail["action"], "update");
+    assert_eq!(detail["cmd_ids"].as_array().unwrap().len(), 2);
+
+    // Restart hàng loạt: lời nhắn được escape ở trang xác nhận, tham số kiểm tra lại.
+    let reboot = [
+        ("machine", a_s.as_str()),
+        ("machine", b_s.as_str()),
+        ("action", "reboot"),
+        ("delay_min", "10"),
+        ("message", "<b>Bảo trì</b>"),
+    ];
+    let r = post(&web, "/bulk", Some(&full), &reboot).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert!(r.body.contains("Khởi động lại · chờ 10 phút trên 2 máy?"));
+    assert!(!r.body.contains("<b>Bảo trì"));
+    let mut bad = reboot.to_vec();
+    bad[3] = ("delay_min", "31");
+    bad.push(("confirm", "1"));
+    let r = post(&web, "/bulk", Some(&full), &bad).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    assert_eq!(commands_of(&web, a).await.len(), 1);
+
+    // Không chọn máy, máy đã thu hồi, lệnh lạ, viewer: từ chối, không tạo gì.
+    let r = post(
+        &web,
+        "/bulk",
+        Some(&full),
+        &[("action", "refresh"), ("confirm", "1")],
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    assert!(r.body.contains("Chọn ít nhất một máy."));
+    sqlx::query!(
+        "UPDATE machines SET cert_fingerprint = NULL WHERE id = ?",
+        c
+    )
+    .execute(&web.pool)
+    .await
+    .unwrap();
+    let c_s = c.to_string();
+    let r = post(
+        &web,
+        "/bulk",
+        Some(&full),
+        &[
+            ("machine", a_s.as_str()),
+            ("machine", c_s.as_str()),
+            ("action", "refresh"),
+            ("confirm", "1"),
+        ],
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    let r = post(
+        &web,
+        "/bulk",
+        Some(&full),
+        &[
+            ("machine", a_s.as_str()),
+            ("action", "shell"),
+            ("confirm", "1"),
+        ],
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    sqlx::query!("UPDATE users SET role = 'viewer'")
+        .execute(&web.pool)
+        .await
+        .unwrap();
+    let r = post(
+        &web,
+        "/bulk",
+        Some(&full),
+        &[
+            ("machine", a_s.as_str()),
+            ("action", "refresh"),
+            ("confirm", "1"),
+        ],
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    assert_eq!(commands_of(&web, a).await.len(), 1);
+    assert!(commands_of(&web, c).await.is_empty());
+}
+
+#[tokio::test]
+async fn software_search_finds_machines_by_package_name_using_the_index() {
+    let web = start().await;
+    let (full, _) = first_login(&web).await;
+    let a = add_machine(&web, "ws-a").await;
+    let b = add_machine(&web, "ws-b").await;
+    let revoked = add_machine(&web, "ws-revoked").await;
+    web.store.inventory(a, &sample_inventory()).await.unwrap();
+    let mut inv = sample_inventory();
+    inv.hash = InventoryHash::from_bytes([4; 32]);
+    inv.packages.retain(|p| p.name != "firefox");
+    web.store.inventory(b, &inv).await.unwrap();
+    web.store
+        .inventory(revoked, &sample_inventory())
+        .await
+        .unwrap();
+    sqlx::query!(
+        "UPDATE machines SET cert_fingerprint = NULL WHERE id = ?",
+        revoked
+    )
+    .execute(&web.pool)
+    .await
+    .unwrap();
+
+    let r = get(&web, "/software", Some(&full)).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert!(r.body.contains("Tìm máy theo phần mềm"));
+
+    let r = get(&web, "/software?q=FireFox", Some(&full)).await;
+    assert!(r.body.contains("1 máy có gói"), "{}", r.body);
+    assert!(r.body.contains(&format!(r#"href="/machines/{a}""#)));
+    assert!(!r.body.contains("ws-b") && !r.body.contains("ws-revoked"));
+
+    // Tiền tố: "lib" khớp cả hai gói lib* trên hai máy; "%" và "_" không phải ký tự đại diện.
+    let r = get(&web, "/software?q=lib", Some(&full)).await;
+    assert!(r.body.contains("2 máy có gói"));
+    assert!(r.body.contains("libreoffice-calc") && r.body.contains("lib_under%score"));
+    let r = get(&web, "/software?q=lib_", Some(&full)).await;
+    assert!(r.body.contains("lib_under%score") && !r.body.contains("libreoffice-calc"));
+    let r = get(&web, "/software?q=%25", Some(&full)).await;
+    assert!(r.body.contains("Không máy nào"));
+
+    // Đúng tên.
+    let r = get(&web, "/software?q=libreoffice&exact=1", Some(&full)).await;
+    assert!(r.body.contains("Không máy nào"));
+    let r = get(&web, "/software?q=libreoffice-calc&exact=1", Some(&full)).await;
+    assert!(r.body.contains("2 máy có gói tên"));
+
+    // Truy vấn dùng index packages(name). EXPLAIN không qua được macro
+    // `query!`, nên dùng `query_as` thường (chỉ trong test).
+    let detail: Vec<(i64, i64, i64, String)> = sqlx::query_as(
+        "EXPLAIN QUERY PLAN
+         SELECT p.name FROM packages p JOIN machines m ON m.id = p.machine_id
+         WHERE p.name >= ? AND p.name < ? AND m.cert_fingerprint IS NOT NULL",
+    )
+    .bind("lib")
+    .bind("lib\u{10FFFF}")
+    .fetch_all(&web.pool)
+    .await
+    .unwrap();
+    assert!(
+        detail
+            .iter()
+            .any(|(_, _, _, d)| d.contains("packages_name")),
+        "{detail:?}"
+    );
+}

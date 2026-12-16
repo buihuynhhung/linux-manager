@@ -121,6 +121,65 @@ pub async fn create(
     actor: Actor,
     now: i64,
 ) -> anyhow::Result<Uuid> {
+    let mut tx = pool.begin().await?;
+    let cmd_id = insert(&mut tx, machine_id, action, actor, now).await?;
+    tx.commit().await?;
+    registry.kick(machine_id);
+    Ok(cmd_id)
+}
+
+/// Tạo cùng một lệnh cho nhiều máy (thao tác hàng loạt) trong một
+/// transaction: mỗi máy một dòng `commands` và một `command.create`, cộng một
+/// `command.bulk` tóm tắt. Lỗi ở bất kỳ máy nào thì không máy nào có lệnh.
+/// Trả `cmd_id` theo thứ tự `machine_ids`.
+pub async fn create_many(
+    pool: &SqlitePool,
+    registry: &Registry,
+    machine_ids: &[i64],
+    action: &Action,
+    actor: Actor,
+    now: i64,
+) -> anyhow::Result<Vec<Uuid>> {
+    let mut tx = pool.begin().await?;
+    let mut ids = Vec::with_capacity(machine_ids.len());
+    for &machine_id in machine_ids {
+        ids.push(insert(&mut tx, machine_id, action, actor, now).await?);
+    }
+    let (name, params) = split_action(action)?;
+    let params_value: serde_json::Value = match &params {
+        Some(p) => serde_json::from_str(p)?,
+        None => serde_json::Value::Null,
+    };
+    audit::record(
+        &mut tx,
+        now,
+        actor,
+        "command.bulk",
+        None,
+        &serde_json::json!({
+            "action": name,
+            "params": params_value,
+            "machines": machine_ids,
+            "cmd_ids": ids.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        }),
+    )
+    .await?;
+    tx.commit().await?;
+    tracing::info!(count = ids.len(), action = name, "bulk command queued");
+    for &machine_id in machine_ids {
+        registry.kick(machine_id);
+    }
+    Ok(ids)
+}
+
+/// Ghi một lệnh và `command.create` của nó vào transaction đang mở.
+async fn insert(
+    tx: &mut sqlx::SqliteConnection,
+    machine_id: i64,
+    action: &Action,
+    actor: Actor,
+    now: i64,
+) -> anyhow::Result<Uuid> {
     let cmd_id = random_uuid()?;
     let id = cmd_id.to_string();
     let (name, params) = split_action(action)?;
@@ -130,7 +189,6 @@ pub async fn create(
         Actor::System => None,
     };
 
-    let mut tx = pool.begin().await?;
     sqlx::query!(
         "INSERT INTO commands
              (id, machine_id, action, params_json, status, created_by, created_at, expires_at)
@@ -151,7 +209,7 @@ pub async fn create(
         None => serde_json::Value::Null,
     };
     audit::record(
-        &mut tx,
+        tx,
         now,
         actor,
         "command.create",
@@ -164,10 +222,7 @@ pub async fn create(
         }),
     )
     .await?;
-    tx.commit().await?;
-
     tracing::info!(machine_id, %cmd_id, action = name, expires_at, "command queued");
-    registry.kick(machine_id);
     Ok(cmd_id)
 }
 

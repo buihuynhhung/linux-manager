@@ -12,6 +12,7 @@ pub mod healthcheck;
 pub mod pki;
 pub mod presence;
 pub mod state;
+pub mod tags;
 pub mod web;
 
 /// Crypto provider cho rustls: dùng ring (đã chọn để không phải build aws-lc-rs).

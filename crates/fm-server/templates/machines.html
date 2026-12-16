@@ -1,17 +1,61 @@
 {% extends "base.html" %}
 {% block title %}Máy · Fleet manager{% endblock %}
 {% block content %}
-<div data-live="list">
-<h1>Máy <span class="muted small">{{ online_count }}/{{ rows.len() }} online</span></h1>
-{% if rows.is_empty() %}
+<div data-live="list" data-qs="{{ qs }}">
+<h1>Máy <span class="muted small">{% if filtered %}{{ rows.len() }}/{{ total }} máy khớp bộ lọc · {% endif %}{{ online_count }}/{{ rows.len() }} online</span></h1>
+{% if total == 0 %}
 <p class="muted">Chưa có máy nào. Tạo token bằng <code>fm-server token create</code> rồi chạy <code>fm-agent enroll</code> trên máy trạm.</p>
 {% else %}
+<form method="get" action="/" class="filters">
+  <label>Trạng thái
+    <select name="status">
+      <option value=""{% if filter_status.is_empty() %} selected{% endif %}>Tất cả</option>
+      <option value="online"{% if filter_status == "online" %} selected{% endif %}>Online</option>
+      <option value="offline"{% if filter_status == "offline" %} selected{% endif %}>Offline</option>
+    </select>
+  </label>
+  <label>Tag
+    <select name="tag">
+      <option value="">Tất cả</option>
+      {% for t in all_tags %}<option value="{{ t }}"{% if t.as_str() == filter_tag.as_str() %} selected{% endif %}>{{ t }}</option>{% endfor %}
+    </select>
+  </label>
+  <button type="submit">Lọc</button>
+  {% if filtered %}<a href="/">Bỏ lọc</a>{% endif %}
+</form>
+
+<form method="post" action="/bulk" id="bulk"></form>
 <table class="list">
-  <thead><tr><th>Tên máy</th><th>Trạng thái</th><th>Liên lạc lần cuối</th><th>Hệ điều hành</th><th>Bản cập nhật</th><th></th></tr></thead>
+  <thead><tr><th class="pick"><input type="checkbox" data-select-all aria-label="Chọn tất cả"></th><th>Tên máy</th><th>Trạng thái</th><th>Liên lạc lần cuối</th><th>Hệ điều hành</th><th>Bản cập nhật</th><th>Tag</th><th></th></tr></thead>
   <tbody>
   {% for row in rows %}{% include "machine_row.html" %}{% endfor %}
   </tbody>
 </table>
+{% if rows.is_empty() %}<p class="muted">Không có máy nào khớp bộ lọc.</p>{% endif %}
+
+<section class="card bulk">
+  <h2>Thao tác hàng loạt <span class="muted small">với các máy đã chọn; luôn có bước xác nhận</span></h2>
+  <div class="controls">
+    <button type="submit" form="bulk" name="action" value="refresh">Làm mới</button>
+    <span class="inline">
+      <select name="mode" form="bulk" aria-label="Kiểu cập nhật">
+        <option value="security">Chỉ bản vá bảo mật</option>
+        <option value="all">Tất cả (apt + snap)</option>
+      </select>
+      <button type="submit" form="bulk" name="action" value="update">Cập nhật…</button>
+    </span>
+  </div>
+  <div class="power">
+    <label>Chờ (phút, 0–30)
+      <input type="number" name="delay_min" form="bulk" min="0" max="30" value="5">
+    </label>
+    <label>Lời nhắn cho người đang dùng máy
+      <textarea name="message" form="bulk" maxlength="500" rows="2" placeholder="Hãy lưu công việc đang làm."></textarea>
+    </label>
+    <button type="submit" form="bulk" name="action" value="reboot" class="danger">Restart…</button>
+    <button type="submit" form="bulk" name="action" value="shutdown" class="danger">Shutdown…</button>
+  </div>
+</section>
 {% endif %}
 </div>
 {% endblock %}

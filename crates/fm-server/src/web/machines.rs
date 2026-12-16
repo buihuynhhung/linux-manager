@@ -5,10 +5,11 @@ use std::net::IpAddr;
 use std::time::Duration;
 
 use askama::Template;
+use axum::Form;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::sse::{Event, KeepAlive, Sse};
-use axum::response::{Html, IntoResponse, Response};
+use axum::response::{Html, IntoResponse, Redirect, Response};
 use fm_proto::{DiskUsage, Hardware, NetIface, OsInfo};
 use futures_util::{Stream, StreamExt};
 use serde::Deserialize;
@@ -16,6 +17,7 @@ use tokio::sync::broadcast::error::RecvError;
 
 use super::session::AuthUser;
 use super::{WebState, internal_error};
+use crate::audit::Actor;
 use crate::unix_now;
 
 /// Thời điểm hiển thị: `iso` cho `<time datetime>` (trình duyệt đổi sang giờ
@@ -88,6 +90,72 @@ pub struct MachineRow {
     pub updates: i64,
     pub security: i64,
     pub reboot: bool,
+    pub tags: Vec<String>,
+}
+
+/// Bộ lọc danh sách máy (`?status=online|offline&tag=…`). Giá trị lạ hoặc quá
+/// dài bị bỏ qua (coi như không lọc).
+#[derive(Debug, Default, Deserialize)]
+pub struct ListQuery {
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    tag: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Filter {
+    pub online: Option<bool>,
+    pub tag: Option<String>,
+}
+
+impl Filter {
+    pub fn from_query(q: &ListQuery) -> Self {
+        let online = match q.status.as_str() {
+            "online" => Some(true),
+            "offline" => Some(false),
+            _ => None,
+        };
+        let tag = crate::tags::normalize(&q.tag).ok().flatten();
+        Self { online, tag }
+    }
+
+    pub fn status(&self) -> &'static str {
+        match self.online {
+            Some(true) => "online",
+            Some(false) => "offline",
+            None => "",
+        }
+    }
+
+    /// Chuỗi truy vấn (kèm `?`, hoặc rỗng) để giữ bộ lọc trong đường dẫn.
+    pub fn query_string(&self) -> String {
+        let mut parts = Vec::new();
+        if self.online.is_some() {
+            parts.push(format!("status={}", self.status()));
+        }
+        if let Some(tag) = &self.tag {
+            parts.push(format!("tag={}", percent_encode(tag)));
+        }
+        if parts.is_empty() {
+            String::new()
+        } else {
+            format!("?{}", parts.join("&"))
+        }
+    }
+}
+
+/// Mã hóa một giá trị cho chuỗi truy vấn URL.
+pub(crate) fn percent_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(b));
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
 }
 
 #[derive(Template)]
@@ -96,12 +164,19 @@ struct ListTpl {
     user: String,
     rows: Vec<MachineRow>,
     online_count: usize,
+    total: i64,
+    all_tags: Vec<String>,
+    filter_status: &'static str,
+    filter_tag: String,
+    filtered: bool,
+    qs: String,
 }
 
 #[derive(Template)]
 #[template(path = "machine_row.html")]
 struct RowTpl {
     row: MachineRow,
+    qs: String,
 }
 
 pub(crate) fn render(tpl: impl Template) -> Response {
@@ -111,17 +186,29 @@ pub(crate) fn render(tpl: impl Template) -> Response {
     }
 }
 
-async fn query_rows(state: &WebState, only: Option<i64>) -> sqlx::Result<Vec<MachineRow>> {
+async fn query_rows(
+    state: &WebState,
+    only: Option<i64>,
+    filter: &Filter,
+) -> sqlx::Result<Vec<MachineRow>> {
+    let online = filter.online.map(i64::from);
+    let tag = filter.tag.as_deref();
     let rows = sqlx::query!(
-        r#"SELECT m.id AS "id!", m.hostname, m.online, m.last_seen,
+        r#"SELECT m.id AS "id!", m.hostname, m.online, m.last_seen, m.tags,
                   json_extract(i.os_json, '$.pretty_name') AS "os?: String",
                   i.updates_count AS "updates?", i.security_updates AS "security?",
                   i.reboot_required AS "reboot?"
            FROM machines m LEFT JOIN inventory i ON i.machine_id = m.id
            WHERE m.cert_fingerprint IS NOT NULL AND (? IS NULL OR m.id = ?)
+             AND (? IS NULL OR m.online = ?)
+             AND (? IS NULL OR EXISTS (SELECT 1 FROM json_each(m.tags) t WHERE t.value = ?))
            ORDER BY m.hostname COLLATE NOCASE, m.id"#,
         only,
-        only
+        only,
+        online,
+        online,
+        tag,
+        tag,
     )
     .fetch_all(&state.pool)
     .await?;
@@ -137,27 +224,74 @@ async fn query_rows(state: &WebState, only: Option<i64>) -> sqlx::Result<Vec<Mac
             updates: r.updates.unwrap_or(0),
             security: r.security.unwrap_or(0),
             reboot: r.reboot.unwrap_or(0) != 0,
+            tags: crate::tags::from_json(r.id, &r.tags),
         })
         .collect())
 }
 
-pub async fn list(user: AuthUser, State(state): State<WebState>) -> Response {
-    match query_rows(&state, None).await {
-        Ok(rows) => render(ListTpl {
+/// Mọi tag đang dùng (cho bộ lọc), sắp theo tên. Dưới 50 máy nên gom ở Rust
+/// (macro của sqlx không suy được kiểu cột của `json_each`).
+async fn all_tags(state: &WebState) -> sqlx::Result<Vec<String>> {
+    let rows = sqlx::query!(
+        r#"SELECT id AS "id!", tags FROM machines WHERE cert_fingerprint IS NOT NULL"#
+    )
+    .fetch_all(&state.pool)
+    .await?;
+    let mut tags: Vec<String> = rows
+        .into_iter()
+        .flat_map(|r| crate::tags::from_json(r.id, &r.tags))
+        .collect();
+    tags.sort();
+    tags.dedup();
+    Ok(tags)
+}
+
+pub async fn list(
+    user: AuthUser,
+    State(state): State<WebState>,
+    Query(q): Query<ListQuery>,
+) -> Response {
+    let filter = Filter::from_query(&q);
+    let load = async {
+        let rows = query_rows(&state, None, &filter).await?;
+        let total =
+            sqlx::query_scalar!("SELECT COUNT(*) FROM machines WHERE cert_fingerprint IS NOT NULL")
+                .fetch_one(&state.pool)
+                .await?;
+        let tags = all_tags(&state).await?;
+        Ok::<_, sqlx::Error>((rows, total, tags))
+    };
+    match load.await {
+        Ok((rows, total, all_tags)) => render(ListTpl {
             user: user.username,
             online_count: rows.iter().filter(|r| r.online).count(),
             rows,
+            total,
+            all_tags,
+            filter_status: filter.status(),
+            filtered: filter != Filter::default(),
+            qs: filter.query_string(),
+            filter_tag: filter.tag.unwrap_or_default(),
         }),
         Err(err) => internal_error(err),
     }
 }
 
-/// Một dòng (htmx tải lại khi có sự kiện SSE).
-pub async fn row(_user: AuthUser, State(state): State<WebState>, Path(id): Path<i64>) -> Response {
-    match query_rows(&state, Some(id)).await {
+/// Một dòng (htmx tải lại khi có sự kiện SSE). Dòng không còn khớp bộ lọc
+/// (hoặc máy bị thu hồi) trả về rỗng để bỏ khỏi bảng.
+pub async fn row(
+    _user: AuthUser,
+    State(state): State<WebState>,
+    Path(id): Path<i64>,
+    Query(q): Query<ListQuery>,
+) -> Response {
+    let filter = Filter::from_query(&q);
+    match query_rows(&state, Some(id), &filter).await {
         Ok(mut rows) => match rows.pop() {
-            Some(row) => render(RowTpl { row }),
-            // Máy bị thu hồi: bỏ dòng khỏi bảng.
+            Some(row) => render(RowTpl {
+                row,
+                qs: filter.query_string(),
+            }),
             None => Html("").into_response(),
         },
         Err(err) => internal_error(err),
@@ -232,6 +366,8 @@ struct DetailTpl {
     hostname: String,
     agent_version: String,
     enrolled_at: Option<TimeView>,
+    tags: Vec<String>,
+    tags_text: String,
     status: StatusView,
     live: Option<LiveView>,
     inv: Option<InventoryView>,
@@ -350,7 +486,7 @@ pub async fn detail(
 
 async fn load_detail(state: &WebState, id: i64, user: String) -> anyhow::Result<Option<DetailTpl>> {
     let Some(m) = sqlx::query!(
-        "SELECT hostname, agent_version, enrolled_at FROM machines
+        "SELECT hostname, agent_version, enrolled_at, tags FROM machines
          WHERE id = ? AND cert_fingerprint IS NOT NULL",
         id
     )
@@ -418,8 +554,11 @@ async fn load_detail(state: &WebState, id: i64, user: String) -> anyhow::Result<
         }
     });
 
+    let tags = crate::tags::from_json(id, &m.tags);
     Ok(Some(DetailTpl {
         user,
+        tags_text: tags.join(", "),
+        tags,
         hostname: m.hostname,
         agent_version: m.agent_version.unwrap_or_default(),
         enrolled_at: time_view(m.enrolled_at),
@@ -429,6 +568,48 @@ async fn load_detail(state: &WebState, id: i64, user: String) -> anyhow::Result<
         packages: query_packages(state, id, "").await?,
         recent: super::commands::recent_tpl(state, id).await?,
     }))
+}
+
+#[derive(Deserialize)]
+pub struct TagsForm {
+    #[serde(default)]
+    tags: String,
+}
+
+/// Đặt tag cho máy (chỉ admin), ghi `machine.tags` vào audit.
+pub async fn set_tags(
+    user: AuthUser,
+    State(state): State<WebState>,
+    Path(id): Path<i64>,
+    Form(form): Form<TagsForm>,
+) -> Response {
+    let back = format!("/machines/{id}");
+    let fail = |status, text: &str| {
+        super::commands::error_page(status, &user, "Không lưu được tag", text, back.clone())
+    };
+    if user.role != "admin" {
+        return fail(
+            StatusCode::FORBIDDEN,
+            "Tài khoản này chỉ được xem, không được sửa tag.",
+        );
+    }
+    let tags = match crate::tags::parse_list(&form.tags) {
+        Ok(t) => t,
+        Err(err) => {
+            return fail(
+                StatusCode::BAD_REQUEST,
+                &format!("Tag không hợp lệ: {err}."),
+            );
+        }
+    };
+    match crate::tags::set(&state.pool, id, &tags, Actor::User(user.id), unix_now()).await {
+        Ok(true) => {
+            state.store.notify(id);
+            Redirect::to(&back).into_response()
+        }
+        Ok(false) => (StatusCode::NOT_FOUND, Html("Không có máy này.")).into_response(),
+        Err(err) => internal_error(err),
+    }
 }
 
 /// Server-Sent Events: `machine` mang `machine_id` vừa đổi trạng thái hoặc
