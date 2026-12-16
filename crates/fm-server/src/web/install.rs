@@ -12,7 +12,7 @@ use crate::agent_package::DOWNLOAD_PATH;
 #[derive(Template)]
 #[template(path = "install.html")]
 struct InstallTpl {
-    user: String,
+    user: super::session::Nav,
     /// `None` khi server không có gói (chạy ngoài Docker).
     sha256: Option<String>,
     size_kib: usize,
@@ -24,7 +24,7 @@ struct InstallTpl {
 
 pub async fn page(user: AuthUser, State(state): State<WebState>) -> Response {
     render(InstallTpl {
-        user: user.username,
+        user: user.nav(),
         sha256: state.package.as_ref().map(|p| p.sha256().to_owned()),
         size_kib: state
             .package

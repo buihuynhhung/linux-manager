@@ -808,6 +808,17 @@ async fn machine_list_and_detail_show_state_and_inventory() {
         get(&web, "/machines/9999", Some(&full)).await.status,
         StatusCode::NOT_FOUND
     );
+    for path in ["packages", "commands"] {
+        assert_eq!(
+            get(&web, &format!("/machines/{revoked}/{path}"), Some(&full))
+                .await
+                .status,
+            StatusCode::NOT_FOUND,
+            "{path} of a revoked machine"
+        );
+    }
+    // Admin thấy mục Người dùng trên menu.
+    assert!(d2.body.contains(r#"href="/users""#));
 
     // Partial dùng khi có sự kiện SSE.
     let row = get(&web, &format!("/machines/{ws1}/row"), Some(&full)).await;
@@ -1733,6 +1744,7 @@ async fn admin_manages_users_and_viewers_only_see() {
     let list = get(&web, "/", Some(&full)).await;
     assert_eq!(list.status, StatusCode::OK);
     assert!(list.body.contains("ws-01"));
+    assert!(!list.body.contains(r#"href="/users""#), "menu hides /users");
     assert!(!list.body.contains("Thao tác hàng loạt"));
     assert!(!list.body.contains(r#"name="machine""#));
     let row = get(&web, &format!("/machines/{ws}/row"), Some(&full)).await;

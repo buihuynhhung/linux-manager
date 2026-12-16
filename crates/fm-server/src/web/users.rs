@@ -29,14 +29,14 @@ pub struct UserView {
 #[derive(Template)]
 #[template(path = "users.html")]
 struct UsersTpl {
-    user: String,
+    user: super::session::Nav,
     users: Vec<UserView>,
 }
 
 #[derive(Template)]
 #[template(path = "user_password.html")]
 struct PasswordTpl {
-    user: String,
+    user: super::session::Nav,
     title: String,
     username: String,
     password: String,
@@ -45,7 +45,7 @@ struct PasswordTpl {
 #[derive(Template)]
 #[template(path = "user_reset.html")]
 struct ResetConfirmTpl {
-    user: String,
+    user: super::session::Nav,
     id: i64,
     username: String,
 }
@@ -107,7 +107,7 @@ pub async fn list(user: AuthUser, State(state): State<WebState>) -> Response {
                 created_at: time_view(r.created_at),
             })
             .collect(),
-        user: user.username,
+        user: user.nav(),
     })
 }
 
@@ -148,7 +148,7 @@ pub async fn create(
     .await
     {
         Ok((_, password)) => render(PasswordTpl {
-            user: user.username,
+            user: user.nav(),
             title: "Đã tạo tài khoản".into(),
             username: username.to_owned(),
             password,
@@ -205,7 +205,7 @@ pub async fn reset(
             .await
         {
             Ok(Some(username)) => render(ResetConfirmTpl {
-                user: user.username,
+                user: user.nav(),
                 id,
                 username,
             }),
@@ -215,7 +215,7 @@ pub async fn reset(
     }
     match users::reset(&state.pool, &state.hashing, id, user.id, unix_now()).await {
         Ok((username, password)) => render(PasswordTpl {
-            user: user.username,
+            user: user.nav(),
             title: "Đã đặt lại mật khẩu".into(),
             username,
             password,

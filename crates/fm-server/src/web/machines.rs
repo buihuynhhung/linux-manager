@@ -161,7 +161,7 @@ pub(crate) fn percent_encode(s: &str) -> String {
 #[derive(Template)]
 #[template(path = "machines.html")]
 struct ListTpl {
-    user: String,
+    user: super::session::Nav,
     rows: Vec<MachineRow>,
     online_count: usize,
     total: i64,
@@ -266,7 +266,7 @@ pub async fn list(
     match load.await {
         Ok((rows, total, all_tags)) => render(ListTpl {
             is_admin: user.is_admin(),
-            user: user.username,
+            user: user.nav(),
             online_count: rows.iter().filter(|r| r.online).count(),
             rows,
             total,
@@ -366,7 +366,7 @@ struct PackagesTpl {
 #[derive(Template)]
 #[template(path = "machine.html")]
 struct DetailTpl {
-    user: String,
+    user: super::session::Nav,
     is_admin: bool,
     hostname: String,
     agent_version: String,
@@ -390,7 +390,7 @@ fn parse_json<T: serde::de::DeserializeOwned>(id: i64, what: &str, json: &str) -
     }
 }
 
-async fn query_status(state: &WebState, id: i64) -> sqlx::Result<Option<StatusView>> {
+pub(crate) async fn query_status(state: &WebState, id: i64) -> sqlx::Result<Option<StatusView>> {
     let row = sqlx::query!(
         "SELECT online, last_seen FROM machines WHERE id = ? AND cert_fingerprint IS NOT NULL",
         id
@@ -471,6 +471,11 @@ pub async fn packages(
     Path(id): Path<i64>,
     Query(query): Query<PackageQuery>,
 ) -> Response {
+    match query_status(&state, id).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return StatusCode::NOT_FOUND.into_response(),
+        Err(err) => return internal_error(err),
+    }
     match query_packages(&state, id, &query.q).await {
         Ok(tpl) => render(tpl),
         Err(err) => internal_error(err),
@@ -482,7 +487,7 @@ pub async fn detail(
     State(state): State<WebState>,
     Path(id): Path<i64>,
 ) -> Response {
-    match load_detail(&state, id, user.username.clone(), user.is_admin()).await {
+    match load_detail(&state, id, user.nav(), user.is_admin()).await {
         Ok(Some(tpl)) => render(tpl),
         Ok(None) => (StatusCode::NOT_FOUND, Html("Không có máy này.")).into_response(),
         Err(err) => internal_error(err),
@@ -492,7 +497,7 @@ pub async fn detail(
 async fn load_detail(
     state: &WebState,
     id: i64,
-    user: String,
+    user: super::session::Nav,
     is_admin: bool,
 ) -> anyhow::Result<Option<DetailTpl>> {
     let Some(m) = sqlx::query!(

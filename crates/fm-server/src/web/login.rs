@@ -16,7 +16,7 @@ use crate::unix_now;
 #[derive(Template)]
 #[template(path = "login.html")]
 struct LoginTpl {
-    user: String,
+    user: super::session::Nav,
     error: Option<String>,
     username: String,
 }
@@ -24,14 +24,14 @@ struct LoginTpl {
 #[derive(Template)]
 #[template(path = "totp.html")]
 struct TotpTpl {
-    user: String,
+    user: super::session::Nav,
     error: Option<String>,
 }
 
 #[derive(Template)]
 #[template(path = "setup.html")]
 struct SetupTpl {
-    user: String,
+    user: super::session::Nav,
     username: String,
     error: Option<String>,
     qr_svg: String,
@@ -49,7 +49,7 @@ fn render(tpl: impl Template, status: StatusCode) -> Response {
 fn login_form(error: Option<&str>, username: &str, status: StatusCode) -> Response {
     render(
         LoginTpl {
-            user: String::new(),
+            user: super::session::Nav::default(),
             error: error.map(str::to_owned),
             username: username.to_owned(),
         },
@@ -218,7 +218,7 @@ pub async fn totp_page(State(state): State<WebState>, headers: HeaderMap) -> Res
     match pending(&state, &headers, Stage::Totp).await {
         Ok(_) => render(
             TotpTpl {
-                user: String::new(),
+                user: super::session::Nav::default(),
                 error: None,
             },
             StatusCode::OK,
@@ -284,7 +284,7 @@ pub async fn totp_submit(
         }
         return render(
             TotpTpl {
-                user: String::new(),
+                user: super::session::Nav::default(),
                 error: Some("Mã không đúng hoặc đã dùng.".into()),
             },
             StatusCode::UNAUTHORIZED,
@@ -305,7 +305,7 @@ pub async fn totp_submit(
         Ok(_) => {
             return render(
                 TotpTpl {
-                    user: String::new(),
+                    user: super::session::Nav::default(),
                     error: Some("Mã không đúng hoặc đã dùng.".into()),
                 },
                 StatusCode::UNAUTHORIZED,
@@ -365,7 +365,7 @@ fn setup_form(s: &SessionRow, secret: &str, error: Option<&str>, status: StatusC
     };
     render(
         SetupTpl {
-            user: String::new(),
+            user: super::session::Nav::default(),
             username: s.username.clone(),
             error: error.map(str::to_owned),
             qr_svg,
