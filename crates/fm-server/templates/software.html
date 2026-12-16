@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}Phần mềm · Fleet manager{% endblock %}
+{% block content %}
+<h1>Tìm máy theo phần mềm</h1>
+<form method="get" action="/software" class="filters">
+  <label>Tên gói (deb hoặc snap)
+    <input type="search" name="q" value="{{ query }}" maxlength="100" placeholder="ví dụ: firefox, libreoffice" autofocus>
+  </label>
+  <label class="check"><input type="checkbox" name="exact" value="1"{% if exact %} checked{% endif %}> Đúng tên (không tính tên bắt đầu bằng chuỗi này)</label>
+  <button type="submit">Tìm</button>
+</form>
+{% if !query.is_empty() %}
+<p class="muted small">{% if rows.is_empty() %}Không máy nào có gói {% if exact %}tên{% else %}bắt đầu bằng{% endif %} “{{ query }}”.{% else %}{{ machines }} máy có gói {% if exact %}tên{% else %}bắt đầu bằng{% endif %} “{{ query }}”{% if truncated %} (chỉ hiện {{ limit }} dòng đầu, gõ cụ thể hơn để thu hẹp){% endif %}.{% endif %}</p>
+{% if !rows.is_empty() %}
+<table class="list compact">
+  <thead><tr><th>Gói</th><th>Phiên bản</th><th>Nguồn</th><th>Máy</th><th>Trạng thái</th></tr></thead>
+  <tbody>
+  {% for r in rows %}<tr><td>{{ r.name }}</td><td>{{ r.version }}</td><td>{{ r.source }}</td><td><a href="/machines/{{ r.machine_id }}">{{ r.hostname }}</a></td><td>{% if r.online %}<span class="badge on">Online</span>{% else %}<span class="badge off">Offline</span>{% endif %}</td></tr>{% endfor %}
+  </tbody>
+</table>
+{% endif %}
+{% endif %}
+{% endblock %}

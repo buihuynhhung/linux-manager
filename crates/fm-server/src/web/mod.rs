@@ -6,6 +6,7 @@ mod install;
 mod login;
 mod machines;
 mod session;
+mod software;
 
 use std::net::IpAddr;
 use std::path::Path;
@@ -116,6 +117,9 @@ pub fn router(state: WebState) -> Router {
         .route("/machines/{id}/row", get(machines::row))
         .route("/machines/{id}/status", get(machines::status))
         .route("/machines/{id}/packages", get(machines::packages))
+        .route("/machines/{id}/tags", post(machines::set_tags))
+        .route("/bulk", post(commands::bulk))
+        .route("/software", get(software::search))
         .route(
             "/machines/{id}/commands",
             get(commands::recent).post(commands::create),

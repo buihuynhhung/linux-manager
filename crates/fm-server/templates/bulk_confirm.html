@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block title %}Xác nhận · Fleet manager{% endblock %}
+{% block content %}
+<section class="card narrow wide">
+  <h1>{{ title }}</h1>
+  {% if is_power %}
+  <dl>
+    <dt>Chờ</dt><dd>{% if delay_min == 0 %}không chờ, thực hiện ngay{% else %}{{ delay_min }} phút{% endif %}</dd>
+    <dt>Lời nhắn</dt><dd class="pre">{% if message.is_empty() %}<span class="muted">(mặc định) Hãy lưu công việc đang làm.</span>{% else %}{{ message }}{% endif %}</dd>
+  </dl>
+  {% endif %}
+  {% if offline > 0 %}<p class="error">{{ offline }} máy đang offline. Lệnh sẽ chờ và chạy khi máy kết nối lại trong vòng {{ ttl }}; quá hạn thì bị hủy.</p>{% endif %}
+  <table class="list compact">
+    <thead><tr><th>Máy</th><th>Trạng thái</th></tr></thead>
+    <tbody>
+    {% for m in machines %}<tr><td>{{ m.hostname }}</td><td>{% if m.online %}<span class="badge on">Online</span>{% else %}<span class="badge off">Offline</span>{% endif %}</td></tr>{% endfor %}
+    </tbody>
+  </table>
+  <form method="post" action="/bulk" class="confirm">
+    {% for m in machines %}<input type="hidden" name="machine" value="{{ m.id }}">{% endfor %}
+    <input type="hidden" name="action" value="{{ action }}">
+    <input type="hidden" name="mode" value="{{ mode }}">
+    {% if is_power %}<input type="hidden" name="delay_min" value="{{ delay_min }}">
+    <input type="hidden" name="message" value="{{ message }}">{% endif %}
+    <input type="hidden" name="confirm" value="1">
+    <button type="submit"{% if is_power %} class="danger"{% endif %}>Xác nhận</button>
+    <a href="/">Hủy</a>
+  </form>
+</section>
+{% endblock %}

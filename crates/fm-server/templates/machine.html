@@ -5,6 +5,12 @@
 <p><a href="/">← Danh sách máy</a></p>
 <h1>{{ hostname }} {% include "machine_status.html" %}</h1>
 <p class="muted small">Agent {% if agent_version.is_empty() %}—{% else %}{{ agent_version }}{% endif %}{% if let Some(t) = enrolled_at %} · đăng ký <time datetime="{{ t.iso }}">{{ t.text }}</time>{% endif %}</p>
+<form method="post" action="/machines/{{ status.id }}/tags" class="tags">
+  <span class="muted small">Tag:</span>
+  {% for t in tags %}<a class="tag" href="/?tag={{ t|urlencode_strict }}">{{ t }}</a> {% endfor %}
+  <input type="text" name="tags" value="{{ tags_text }}" maxlength="500" placeholder="phòng ban, vị trí… (cách nhau bằng dấu phẩy)" aria-label="Tag">
+  <button type="submit">Lưu tag</button>
+</form>
 
 <div class="grid">
 <section class="card">
