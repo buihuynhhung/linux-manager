@@ -9,6 +9,7 @@
 use std::sync::Arc;
 
 use anyhow::{Context, bail};
+use fm_server::agent_package::AgentPackage;
 use fm_server::audit::Actor;
 use fm_server::config::Config;
 use fm_server::gateway::{self, AppState};
@@ -51,11 +52,27 @@ async fn open(config: &Config) -> anyhow::Result<(sqlx::SqlitePool, Ca)> {
 async fn serve(config: Config) -> anyhow::Result<()> {
     let (pool, ca) = open(&config).await?;
     let tls = gateway::tls_config(&ca, &config.server_names)?;
-    let state = AppState::new(pool.clone(), Arc::new(ca));
+    let mut state = AppState::new(pool.clone(), Arc::new(ca));
     // Vừa khởi động thì chưa máy nào có kết nối.
     state.store.reset_all_offline().await?;
 
-    let web_state = WebState::new(pool, state.store.clone(), state.registry.clone());
+    let package = AgentPackage::load(&config.agent_deb)?;
+    match &package {
+        Some(p) => tracing::info!(
+            path = %config.agent_deb.display(),
+            sha256 = p.sha256(),
+            bytes = p.size(),
+            "serving agent package"
+        ),
+        None => tracing::info!(
+            path = %config.agent_deb.display(),
+            "no agent package; /download/fm-agent.deb returns 404"
+        ),
+    }
+    state.package = package.clone();
+    let mut web_state = WebState::new(pool, state.store.clone(), state.registry.clone());
+    web_state.package = package;
+    web_state.agent_address = config.agent_address();
     if let Some(password) =
         auth::ensure_first_admin(&web_state.pool, &web_state.hashing, unix_now()).await?
     {

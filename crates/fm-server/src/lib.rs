@@ -1,5 +1,6 @@
 //! fm-server: gateway cho agent (8443), trang quản lý (443) và SQLite.
 
+pub mod agent_package;
 pub mod audit;
 pub mod auth;
 pub mod commands;

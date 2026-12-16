@@ -16,7 +16,8 @@ Thiết kế đầy đủ: [docs/DESIGN.md](docs/DESIGN.md).
 | Inventory: phần cứng, hệ điều hành, mạng, gói deb/snap, bản cập nhật đang chờ, cần khởi động lại | ✅ |
 | Web UI: đăng nhập mật khẩu + TOTP, danh sách máy, chi tiết máy, cập nhật trực tiếp qua SSE | ✅ |
 | Docker Compose, unit systemd, gói `.deb` | ✅ |
-| Lệnh `refresh` / `update` / `reboot` / `shutdown`, hàng đợi lệnh, lịch sử | ⏳ giai đoạn 2 |
+| Lệnh `refresh` / `update` / `reboot` / `shutdown`, hàng đợi lệnh, xác nhận lần hai, lịch sử, audit | ✅ |
+| Server phát gói `.deb` của agent (`/download/fm-agent.deb` ở cổng 8443) | ✅ |
 | Thao tác hàng loạt, tag, tìm máy theo phần mềm, vai trò viewer, tự cập nhật agent | ⏳ giai đoạn 3 |
 
 Agent chỉ thực thi 4 action cố định ở trên; không có đường nào chạy shell hay lệnh tùy ý từ server.
@@ -80,11 +81,20 @@ Container chạy bằng user 10001, filesystem chỉ đọc trừ volume `/data`
 
 ### Agent (gói .deb)
 
+Image server đóng sẵn gói agent và phát ở `https://<server>:8443/download/fm-agent.deb` (không cần đăng nhập), kèm `fm-agent.deb.sha256`. Trang **Cài agent** trên web hiện đúng lệnh cho server của bạn, kèm SHA-256:
+
 ```bash
-sudo apt install ./fm-agent_0.1.0-1_amd64.deb
+# Máy mới: chưa có CA của server nên tải bằng -k, rồi đối chiếu SHA-256 trên trang Cài agent
+curl -fk -o fm-agent.deb https://fm.cba-ops:8443/download/fm-agent.deb
+echo "<sha256>  fm-agent.deb" | sha256sum -c
+sudo dpkg -i fm-agent.deb
 sudo fm-agent enroll --server fm.cba-ops:8443 --token <token>
 sudo systemctl start fm-agent
 journalctl -u fm-agent -f
+
+# Máy đã enroll: tải bằng CA đã ghim; dpkg -i cài đè kể cả khi số phiên bản chưa đổi
+curl -f --cacert /etc/fm-agent/ca.crt -o fm-agent.deb https://fm.cba-ops:8443/download/fm-agent.deb
+sudo dpkg -i fm-agent.deb && sudo systemctl restart fm-agent
 ```
 
 Service được bật sẵn nhưng chỉ chạy khi đã có `/etc/fm-agent/config.toml`, nên khởi động lại máy sau khi enroll là agent tự chạy.

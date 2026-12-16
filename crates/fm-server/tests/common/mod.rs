@@ -61,6 +61,13 @@ impl TestServer {
     }
 
     pub async fn start_with(presence: PresenceConfig) -> Self {
+        Self::start_full(presence, None).await
+    }
+
+    pub async fn start_full(
+        presence: PresenceConfig,
+        package: Option<Arc<fm_server::agent_package::AgentPackage>>,
+    ) -> Self {
         let dir = TempDir::new("server");
         let ca = Ca::load_or_create(&dir.0.join("ca"), now_dt()).unwrap();
         let pool = db::open_in_memory().await.unwrap();
@@ -68,6 +75,7 @@ impl TestServer {
         let ca = Arc::new(ca);
         let mut state = AppState::new(pool.clone(), ca.clone());
         state.presence = presence;
+        state.package = package;
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(gateway::serve(

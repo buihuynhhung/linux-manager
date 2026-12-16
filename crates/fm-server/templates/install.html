@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block title %}Cài agent · Fleet manager{% endblock %}
+{% block content %}
+<h1>Cài agent</h1>
+{% if let Some(sha) = sha256 %}
+<section class="card">
+  <dl>
+    <dt>Tải về</dt><dd><code>{{ url }}</code> ({{ size_kib }} KiB)</dd>
+    <dt>SHA-256</dt><dd><code class="secret">{{ sha }}</code></dd>
+  </dl>
+</section>
+
+<section class="card">
+  <h2>Máy mới</h2>
+  <p class="muted small">Máy chưa enroll chưa có CA của server nên tải với <code>-k</code>; dòng <code>sha256sum -c</code> kiểm tra gói đúng là gói trên trang này. Token tạo bằng <code>docker compose exec fm-server /fm-server token create</code>.</p>
+<pre class="log">curl -fk -o fm-agent.deb {{ url }}
+echo "{{ sha }}  fm-agent.deb" | sha256sum -c
+sudo dpkg -i fm-agent.deb
+sudo fm-agent enroll --server {{ address }} --token &lt;token&gt;
+sudo systemctl start fm-agent</pre>
+</section>
+
+<section class="card">
+  <h2>Cập nhật máy đã enroll</h2>
+  <p class="muted small">Dùng CA đã ghim lúc enroll. <code>dpkg -i</code> cài đè kể cả khi số phiên bản chưa đổi.</p>
+<pre class="log">curl -f --cacert /etc/fm-agent/ca.crt -o fm-agent.deb {{ url }}
+echo "{{ sha }}  fm-agent.deb" | sha256sum -c
+sudo dpkg -i fm-agent.deb
+sudo systemctl restart fm-agent</pre>
+</section>
+{% else %}
+<p class="error">Server không có gói agent. Image Docker đóng sẵn gói ở <code>/dist/fm-agent.deb</code>; khi chạy ngoài Docker, đặt <code>FM_AGENT_DEB</code> trỏ tới file <code>.deb</code>.</p>
+{% endif %}
+{% endblock %}

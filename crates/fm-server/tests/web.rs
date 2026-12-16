@@ -1194,3 +1194,48 @@ async fn history_shows_who_what_where_when_result_and_log() {
     assert!(audit.body.contains("command.create"));
     assert!(audit.body.contains("user.setup"));
 }
+
+#[tokio::test]
+async fn install_page_shows_download_commands_and_checksum() {
+    let pool = db::open_in_memory().await.unwrap();
+    let store = SqliteStore::new(pool.clone());
+    let mut state = WebState::new(pool.clone(), store.clone(), Registry::default());
+    state.hashing = PasswordHashing::insecure_fast_for_tests().unwrap();
+    let pkg = Arc::new(fm_server::agent_package::AgentPackage::new(
+        b"!<arch>\nx".to_vec(),
+    ));
+    state.package = Some(pkg.clone());
+    state.agent_address = "fm.cba-ops:8443".into();
+    let temp_password = auth::ensure_first_admin(&pool, &state.hashing, unix_now())
+        .await
+        .unwrap()
+        .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(web::serve(listener, None, web::router(state)));
+    let web = Web {
+        addr,
+        pool,
+        store,
+        temp_password,
+    };
+    let (full, _) = first_login(&web).await;
+
+    let page = get(&web, "/install", Some(&full)).await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert!(page.body.contains(pkg.sha256()));
+    assert!(
+        page.body
+            .contains("curl -fk -o fm-agent.deb https://fm.cba-ops:8443/download/fm-agent.deb")
+    );
+    assert!(page.body.contains("sha256sum -c"));
+    assert!(page.body.contains("--server fm.cba-ops:8443"));
+    assert!(page.body.contains("--cacert /etc/fm-agent/ca.crt"));
+
+    // Server không có gói: trang báo, không có lệnh tải.
+    let web2 = start().await;
+    let (full2, _) = first_login(&web2).await;
+    let page = get(&web2, "/install", Some(&full2)).await;
+    assert!(page.body.contains("Server không có gói agent"));
+    assert!(!page.body.contains("curl"));
+}

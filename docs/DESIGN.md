@@ -274,7 +274,7 @@ Server cần 1 vCPU, 512 MB RAM và 5 GB đĩa, chạy trên máy chủ nội b�
 - Container chạy với filesystem chỉ đọc (`read_only: true`, chỉ `/data` và `/tmp` ghi được), bỏ mọi capability, `no-new-privileges`. Để user không phải root mở được cổng 443 trong container, compose đặt `net.ipv4.ip_unprivileged_port_start=0`.
 - `FM_SERVER_NAMES` bắt buộc đặt trong `deploy/.env` (compose báo lỗi nếu thiếu).
 - Dữ liệu, gồm `fm.db` và CA nội bộ, nằm trong volume mount vào `/data`.
-- Cấu hình qua biến môi trường: `FM_DATA_DIR` (mặc định `/data`), `FM_AGENT_LISTEN` (mặc định `0.0.0.0:8443`), `FM_WEB_LISTEN` (mặc định `0.0.0.0:443`), `FM_WEB_CERT` và `FM_WEB_KEY` (tùy chọn, file PEM chứng chỉ và khóa của công ty cho cổng 443; không đặt thì dùng CA web nội bộ), `FM_SERVER_NAMES` (tên DNS/IP ghi vào chứng chỉ server, cách nhau bằng dấu phẩy, ví dụ `fm.cba-ops,10.8.0.1`), `RUST_LOG` (mức log).
+- Cấu hình qua biến môi trường: `FM_DATA_DIR` (mặc định `/data`), `FM_AGENT_LISTEN` (mặc định `0.0.0.0:8443`), `FM_WEB_LISTEN` (mặc định `0.0.0.0:443`), `FM_WEB_CERT` và `FM_WEB_KEY` (tùy chọn, file PEM chứng chỉ và khóa của công ty cho cổng 443; không đặt thì dùng CA web nội bộ), `FM_SERVER_NAMES` (tên DNS/IP ghi vào chứng chỉ server, cách nhau bằng dấu phẩy, ví dụ `fm.cba-ops,10.8.0.1`), `FM_AGENT_DEB` (gói `.deb` của agent để phát cho máy trạm, mặc định `/dist/fm-agent.deb`), `RUST_LOG` (mức log).
 
 Lần chạy đầu, server tự tạo hai CA nội bộ (kênh agent và trang quản lý), chứng chỉ cho chính nó, và tài khoản `admin` đầu tiên. Mật khẩu tạm được in ra log đúng một lần; đây là ngoại lệ có chủ đích của quy tắc không log bí mật, vì lần đăng nhập đầu bắt đổi mật khẩu và bật TOTP.
 
@@ -283,6 +283,7 @@ Lần chạy đầu, server tự tạo hai CA nội bộ (kênh agent và trang 
 - Phát hành dưới dạng gói `.deb` (build bằng `cargo-deb`, cấu hình trong `crates/fm-agent/Cargo.toml`), kèm unit systemd `deploy/fm-agent.service`. Binary tĩnh musl nên gói không phụ thuộc thư viện nào và cài được trên mọi bản Ubuntu.
 - Unit được bật sẵn nhưng có `ConditionPathExists=/etc/fm-agent/config.toml`: trước khi enroll, service không chạy (không khởi động lại liên tục). Sau `fm-agent enroll` chạy `systemctl start fm-agent`. Service chạy bằng root, `Restart=always`, có `/var/lib/fm-agent` (`StateDirectory`) cho giai đoạn 2, log vào journald.
 - Cài hàng loạt bằng một script ngắn hoặc Ansible: `apt install ./fm-agent.deb && fm-agent enroll ... && systemctl start fm-agent`.
+- Phát gói: image server đóng sẵn gói agent ở `/dist/fm-agent.deb` (đổi bằng `FM_AGENT_DEB`), nạp vào RAM khi khởi động, và phát ở cổng 8443: `GET /download/fm-agent.deb` và `GET /download/fm-agent.deb.sha256` (định dạng `sha256sum`). Không cần chứng chỉ client vì máy chưa enroll cũng phải tải được; gói không chứa bí mật và cổng chỉ mở trong LAN/VPN. Không có file thì hai đường dẫn trả 404. Trang **Cài agent** (`/install`, cần đăng nhập) hiện SHA-256 và lệnh: máy mới tải bằng `curl -k` rồi `sha256sum -c` theo giá trị trên trang (kênh HTTPS tin cậy); máy đã enroll tải bằng `--cacert /etc/fm-agent/ca.crt`. Cài bằng `dpkg -i` để cài đè được khi số phiên bản chưa đổi. Gói chưa có chữ ký.
 - Cập nhật agent: server phát gói `.deb` mới, agent tải về, kiểm tra chữ ký rồi tự cài. Phần này làm ở giai đoạn 3.
 
 **Backup và giám sát:**

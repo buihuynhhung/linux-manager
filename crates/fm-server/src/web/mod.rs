@@ -2,6 +2,7 @@
 //! tĩnh nhúng vào binary (rust-embed), cập nhật online/offline qua SSE.
 
 mod commands;
+mod install;
 mod login;
 mod machines;
 mod session;
@@ -28,6 +29,7 @@ use sqlx::SqlitePool;
 use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
 
+use crate::agent_package::AgentPackage;
 use crate::auth::{LoginLimiter, PasswordHashing};
 use crate::pki::Ca;
 use crate::presence::Registry;
@@ -46,6 +48,10 @@ pub struct WebState {
     /// Kết nối agent đang mở (dùng chung với gateway), để lệnh mới được gửi
     /// ngay khi máy online.
     pub registry: Registry,
+    /// Gói `.deb` của agent (để hiện SHA-256 và lệnh cài) và địa chỉ cổng
+    /// agent mà máy trạm dùng, ví dụ `fm.cba-ops:8443`.
+    pub package: Option<Arc<AgentPackage>>,
+    pub agent_address: String,
 }
 
 impl WebState {
@@ -54,6 +60,8 @@ impl WebState {
             pool,
             store,
             registry,
+            package: None,
+            agent_address: "localhost:8443".into(),
             hashing: PasswordHashing::default(),
             limiter: LoginLimiter::default(),
         }
@@ -115,6 +123,7 @@ pub fn router(state: WebState) -> Router {
         .route("/history", get(commands::history))
         .route("/history/{cmd_id}", get(commands::command_detail))
         .route("/audit", get(commands::audit))
+        .route("/install", get(install::page))
         .route("/events", get(machines::events))
         .route("/login", get(login::login_page).post(login::login_submit))
         .route(
