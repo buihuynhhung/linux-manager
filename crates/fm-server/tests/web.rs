@@ -593,6 +593,9 @@ async fn security_headers_and_static_files() {
             .contains("frame-ancestors 'none'")
     );
     assert_eq!(r.header("x-content-type-options"), "nosniff");
+    // Trình duyệt chỉ gửi `Origin` thật khi chính sách không phải `no-referrer`;
+    // với `no-referrer` form gửi `Origin: null` và bị chặn (403).
+    assert_eq!(r.header("referrer-policy"), "same-origin");
     assert_eq!(r.header("cache-control"), "no-store");
 
     let js = get(&web, "/static/htmx.min.js", None).await;

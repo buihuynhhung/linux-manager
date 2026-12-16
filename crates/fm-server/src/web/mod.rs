@@ -195,7 +195,10 @@ async fn security_headers(req: Request, next: Next) -> Response {
     );
     h.insert(
         header::REFERRER_POLICY,
-        HeaderValue::from_static("no-referrer"),
+        // Không dùng `no-referrer`: với chính sách đó trình duyệt gửi form với
+        // `Origin: null` và `check_origin` chặn nhầm. `same-origin` vẫn không lộ
+        // URL ra trang khác.
+        HeaderValue::from_static("same-origin"),
     );
     h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
     if !is_static && !h.contains_key(header::CACHE_CONTROL) {

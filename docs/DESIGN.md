@@ -223,7 +223,7 @@ Chi tiết:
   - Chống dò: một IP sai mật khẩu hoặc mã quá 10 lần trong 15 phút thì bị chặn tới hết 15 phút; một session chờ nhập sai mã 5 lần thì bị hủy, phải nhập lại mật khẩu.
   - Đổi mật khẩu thì mọi session khác của tài khoản bị hủy. Đăng xuất xóa session trong DB.
   - Chống CSRF: ngoài `SameSite=Strict`, yêu cầu POST có header `Origin` khác `Host` bị từ chối (403).
-  - Header: `Content-Security-Policy` chỉ cho script, style từ chính server (không script inline), `frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, trang HTML `Cache-Control: no-store`.
+  - Header: `Content-Security-Policy` chỉ cho script, style từ chính server (không script inline), `frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin` (không dùng `no-referrer`, vì khi đó trình duyệt gửi form với `Origin: null` và bị kiểm tra Origin chặn), trang HTML `Cache-Control: no-store`.
   - Audit: `login`, `login.fail` (kèm bước và IP), `logout`, `user.setup`, `user.create`.
 - Hai vai trò: `viewer` chỉ được xem, `admin` được ra lệnh.
 - Lệnh `reboot`, `shutdown`, và mọi thao tác hàng loạt đều phải xác nhận lần hai.
