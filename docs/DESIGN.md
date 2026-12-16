@@ -57,7 +57,7 @@ Agent là một binary Rust duy nhất, chạy dưới dạng service systemd v�
 Agent làm năm việc:
 
 1. **Giữ kết nối**: một WebSocket qua TLS tới server. Mất kết nối, ví dụ khi máy rớt VPN, thì agent thử lại sau 1, 2, 4… giây, tối đa 60 giây.
-2. **Heartbeat**: mỗi 30 giây gửi tải CPU, RAM, dung lượng đĩa, uptime, IP và tên người đang đăng nhập.
+2. **Heartbeat**: mỗi 30 giây gửi tải CPU, RAM, dung lượng đĩa, uptime, IP và tên người đang đăng nhập. Đĩa báo mỗi thiết bị một lần, lấy điểm mount ngắn nhất (bỏ bind mount như `/var/snap/...` trùng với `/`).
 3. **Thu thập inventory** khi khởi động và mỗi 6 giờ, hoặc khi server yêu cầu: phần cứng, hệ điều hành, gói deb và snap, bản cập nhật đang chờ, có cần khởi động lại không. Agent chỉ gửi khi dữ liệu thay đổi so với lần trước (so bằng hash).
 4. **Thực thi lệnh** nằm trong danh sách cố định: `refresh`, `update`, `reboot`, `shutdown`. Agent không chạy shell tùy ý.
 5. **Báo kết quả**: trả về trạng thái, mã thoát, và tối đa 64 KB log của mỗi lệnh.
