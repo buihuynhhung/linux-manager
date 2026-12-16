@@ -2,3 +2,7 @@
 /dist
 /data
 /deploy/.env
+# Gói agent đã ký để mount vào server (cargo xtask sign --out deploy/dist)
+/deploy/dist/
+# Khóa riêng ký gói agent không bao giờ nằm trong repo
+*.key

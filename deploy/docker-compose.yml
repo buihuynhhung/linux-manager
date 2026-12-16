@@ -30,6 +30,9 @@ services:
     volumes:
       - fm-data:/data
       # - ./certs:/certs:ro
+      # Gói agent đã ký (tự cập nhật agent): `cargo xtask sign ... --out deploy/dist`
+      # ghi fm-agent.deb + fm-agent.deb.sig vào đây; mount đè gói chưa ký trong image.
+      # - ./dist:/dist:ro
     # Filesystem của container chỉ đọc, trừ volume /data và /tmp (SQLite có thể
     # cần file tạm).
     read_only: true

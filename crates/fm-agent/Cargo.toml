@@ -49,6 +49,9 @@ section = "admin"
 priority = "optional"
 # Binary tĩnh (musl): không phụ thuộc thư viện hệ thống.
 depends = ""
+# Thư mục script cài đặt: cargo-deb chỉ sinh postinst/prerm/postrm cho unit
+# systemd (bật unit) khi có khóa này.
+maintainer-scripts = "debian/"
 assets = [
     ["target/release/fm-agent", "usr/bin/", "755"],
     ["../../README.md", "usr/share/doc/fm-agent/README.md", "644"],
@@ -60,3 +63,9 @@ unit-name = "fm-agent"
 # Bật lúc khởi động máy; chỉ thực sự chạy sau khi enroll (ConditionPathExists).
 enable = true
 start = false
+# Nâng cấp gói không dừng hay khởi động lại service: agent tự cài bản mới
+# (bước 3.3) bằng `dpkg -i` từ chính service, nên dừng service giữa chừng sẽ
+# giết luôn dpkg. Agent tự thoát sau khi cài xong để systemd chạy bản mới;
+# cài tay thì `systemctl restart fm-agent` sau `dpkg -i`.
+restart-after-upgrade = false
+stop-on-upgrade = false

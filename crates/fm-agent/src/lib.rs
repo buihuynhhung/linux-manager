@@ -10,6 +10,7 @@ pub mod inventory;
 pub mod metrics;
 mod pinned;
 pub mod system;
+pub mod update;
 pub mod users;
 
 use std::sync::Arc;

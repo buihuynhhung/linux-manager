@@ -212,6 +212,7 @@ fn welcome() {
         server_time: 1_765_789_000,
         heartbeat_interval_s: HeartbeatInterval::new(30).unwrap(),
         want_inventory: true,
+        agent_update: None,
     }));
     assert_eq!(json["type"], "welcome");
     assert_eq!(json["heartbeat_interval_s"], 30);
@@ -226,6 +227,24 @@ fn welcome() {
         panic!("expected welcome");
     };
     assert!(!w.want_inventory);
+    assert!(w.agent_update.is_none());
+    assert!(
+        json.get("agent_update").is_none(),
+        "omitted when there is no update"
+    );
+
+    // Có gói agent đã ký.
+    let json = server(ServerMessage::Welcome(Welcome {
+        server_time: 1,
+        heartbeat_interval_s: HeartbeatInterval::new(30).unwrap(),
+        want_inventory: false,
+        agent_update: Some(fm_proto::AgentUpdate {
+            version: fm_proto::AgentVersion::new(0, 2, 0),
+            sha256: fm_proto::PackageHash([0xcd; 32]),
+        }),
+    }));
+    assert_eq!(json["agent_update"]["version"], "0.2.0");
+    assert_eq!(json["agent_update"]["sha256"], "cd".repeat(32));
 }
 
 #[test]

@@ -5,7 +5,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Context, bail};
+use anyhow::{Context, bail, ensure};
 use fm_proto::{AgentFrame, AgentMessage, Hello, Hostname, ServerFrame, ServerMessage};
 use futures_util::{SinkExt, StreamExt};
 use rustls::RootCertStore;
@@ -25,9 +25,12 @@ use crate::executor::{Executor, Outbox};
 use crate::inventory::InventoryHandle;
 use crate::metrics::Metrics;
 use crate::system::System;
+use crate::update::UpdateHandle;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const WELCOME_TIMEOUT: Duration = Duration::from_secs(30);
+/// Tải gói agent (vài MB) qua LAN/VPN.
+const FETCH_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 /// Thời gian chờ trước lần kết nối lại: 1, 2, 4, … giây, tối đa 60 giây.
 #[derive(Debug, Clone)]
@@ -118,6 +121,47 @@ impl Connector {
     }
 }
 
+impl crate::update::Fetch for Connector {
+    /// `GET https://<server><path>` qua cùng kênh mTLS (chỉ tin CA đã ghim),
+    /// thân trả về tối đa `max_bytes`.
+    async fn get(&self, path: &'static str, max_bytes: usize) -> anyhow::Result<Vec<u8>> {
+        use http_body_util::{BodyExt, Empty, Limited};
+        use hyper::body::Bytes;
+        use hyper_util::rt::TokioIo;
+
+        let tcp = timeout(
+            CONNECT_TIMEOUT,
+            TcpStream::connect((self.host.as_str(), self.port)),
+        )
+        .await
+        .context("connect timed out")?
+        .with_context(|| format!("connect to {}", self.server))?;
+        let tls = TlsConnector::from(self.tls.clone())
+            .connect(self.server_name.clone(), tcp)
+            .await
+            .context("TLS handshake failed")?;
+        let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(tls)).await?;
+        let conn = tokio::spawn(conn);
+        let req = hyper::Request::get(path)
+            .header(hyper::header::HOST, self.server.as_str())
+            .body(Empty::<Bytes>::new())?;
+        let resp = timeout(FETCH_TIMEOUT, async {
+            let resp = sender.send_request(req).await?;
+            let status = resp.status();
+            ensure!(status.is_success(), "GET {path}: HTTP {status}");
+            let body = Limited::new(resp.into_body(), max_bytes)
+                .collect()
+                .await
+                .map_err(|e| anyhow::anyhow!("GET {path}: {e}"))?;
+            anyhow::Ok(body.to_bytes().to_vec())
+        })
+        .await
+        .with_context(|| format!("GET {path} timed out"));
+        conn.abort();
+        resp?
+    }
+}
+
 /// Thông tin cố định gửi trong `hello`.
 #[derive(Debug, Clone)]
 pub struct AgentIdentity {
@@ -133,6 +177,7 @@ pub async fn run_forever<M: Metrics, Y: System>(
     inventory: &InventoryHandle,
     executor: &Executor<Y>,
     outbox: &mut Outbox,
+    updates: &UpdateHandle,
 ) {
     let mut backoff = Backoff::new();
     loop {
@@ -141,7 +186,11 @@ pub async fn run_forever<M: Metrics, Y: System>(
             Err(_) => Err(anyhow::anyhow!("connect timed out")),
             Ok(Err(err)) => Err(err),
             Ok(Ok(ws)) => {
-                let cmds = Commands { executor, outbox };
+                let cmds = Commands {
+                    executor,
+                    outbox,
+                    updates,
+                };
                 session(ws, identity, metrics, inventory, cmds, &mut welcomed).await
             }
         };
@@ -159,10 +208,11 @@ pub async fn run_forever<M: Metrics, Y: System>(
     }
 }
 
-/// Lối vào hàng đợi lệnh cho một phiên.
+/// Lối vào hàng đợi lệnh (và tự cập nhật) cho một phiên.
 pub struct Commands<'a, Y> {
     pub executor: &'a Executor<Y>,
     pub outbox: &'a mut Outbox,
+    pub updates: &'a UpdateHandle,
 }
 
 /// Một phiên trên WebSocket đã mở. Trả `Ok(())` khi server đóng kết nối.
@@ -200,6 +250,9 @@ where
         Ok(Ok(Some(_))) => bail!("expected welcome"),
     };
     *welcomed = true;
+    if let Some(offer) = welcome.agent_update {
+        cmds.updates.offer(offer);
+    }
     let period = Duration::from_secs(u64::from(welcome.heartbeat_interval_s.get()));
     tracing::info!(?period, "connected");
 

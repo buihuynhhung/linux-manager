@@ -16,8 +16,12 @@ use fm_agent::executor::Executor;
 use fm_agent::inventory::{Collector, spawn_collector};
 use fm_agent::metrics::SystemMetrics;
 use fm_agent::system::HostSystem;
+use fm_agent::update::{self, Updater};
 use fm_proto::{EnrollToken, Hostname};
 use tracing_subscriber::EnvFilter;
+
+/// Thư mục trạng thái (`StateDirectory=fm-agent` trong unit systemd).
+const STATE_DIR: &str = "/var/lib/fm-agent";
 
 const USAGE: &str = "usage:
   fm-agent enroll --server <host:port> --token <token> [--config-dir <dir>]
@@ -114,9 +118,29 @@ async fn run_service(args: &[String]) -> anyhow::Result<()> {
     let (inventory, _collector) = spawn_collector(Collector::system());
     let (executor, mut outbox) =
         Executor::new(CommandGate::new(done_log), HostSystem, inventory.clone());
+    let public_key = update::embedded_public_key();
+    if public_key.is_none() {
+        tracing::warn!("this build has no update public key; agent self-update is disabled");
+    }
+    let updater = Updater {
+        system: HostSystem,
+        fetch: Connector::from_config(&config)?,
+        public_key,
+        current: env!("CARGO_PKG_VERSION")
+            .parse()
+            .context("agent version is not MAJOR.MINOR.PATCH")?,
+        state_dir: PathBuf::from(STATE_DIR),
+        busy: executor.busy_lock(),
+    };
+    let (updates, installed) = update::spawn(updater);
     tracing::info!(server = config.server, "fm-agent starting");
     tokio::select! {
-        () = run_forever(&connector, &identity, &mut metrics, &inventory, &executor, &mut outbox) => Ok(()),
+        () = run_forever(&connector, &identity, &mut metrics, &inventory, &executor, &mut outbox, &updates) => Ok(()),
+        Ok(version) = installed => {
+            // Thoát sạch; systemd (Restart=always) chạy binary mới.
+            tracing::info!(%version, "exiting to run the updated agent");
+            Ok(())
+        }
         res = tokio::signal::ctrl_c() => {
             res?;
             tracing::info!("stopping");

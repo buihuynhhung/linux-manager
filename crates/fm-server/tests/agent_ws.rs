@@ -17,6 +17,7 @@ use fm_agent::executor::Executor;
 use fm_agent::inventory::{Collect, InventoryHandle, build, spawn_collector};
 use fm_agent::metrics::Metrics;
 use fm_agent::system::HostSystem;
+use fm_agent::update::UpdateHandle;
 use fm_proto::{
     Action, CpuPct, DiskUsage, Hardware, Heartbeat, Hostname, Inventory, OsInfo, Package,
     PackageSource, PendingUpdate, Uuid,
@@ -135,6 +136,7 @@ fn spawn_agent(config: &AgentConfig, inventory: InventoryHandle) -> tokio::task:
             &inventory,
             &executor,
             &mut outbox,
+            &UpdateHandle::disabled(),
         )
         .await;
     })

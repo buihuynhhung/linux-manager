@@ -38,7 +38,7 @@ struct Inner<S> {
     inventory: InventoryHandle,
     out: mpsc::UnboundedSender<Outgoing>,
     /// update/reboot/shutdown chạy lần lượt, không chồng lên nhau.
-    busy: tokio::sync::Mutex<()>,
+    busy: Arc<tokio::sync::Mutex<()>>,
 }
 
 pub struct Executor<S> {
@@ -61,7 +61,7 @@ impl<S: System> Executor<S> {
             system,
             inventory,
             out,
-            busy: tokio::sync::Mutex::new(()),
+            busy: Arc::new(tokio::sync::Mutex::new(())),
         };
         (
             Self {
@@ -69,6 +69,12 @@ impl<S: System> Executor<S> {
             },
             outbox,
         )
+    }
+
+    /// Khóa "đang bận" của update/reboot/shutdown, dùng chung với tự cập nhật
+    /// agent để `dpkg -i` không chạy chồng lên một lệnh.
+    pub fn busy_lock(&self) -> Arc<tokio::sync::Mutex<()>> {
+        self.inner.busy.clone()
     }
 
     /// Nhận một lệnh từ server; trả về ngay, lệnh chạy trong task riêng.

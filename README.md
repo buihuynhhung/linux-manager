@@ -97,7 +97,34 @@ curl -f --cacert /etc/fm-agent/ca.crt -o fm-agent.deb https://fm.cba-ops:8443/do
 sudo dpkg -i fm-agent.deb && sudo systemctl restart fm-agent
 ```
 
-Service được bật sẵn nhưng chỉ chạy khi đã có `/etc/fm-agent/config.toml`, nên khởi động lại máy sau khi enroll là agent tự chạy.
+Service được bật sẵn nhưng chỉ chạy khi đã có `/etc/fm-agent/config.toml`, nên khởi động lại máy sau khi enroll là agent tự chạy. (Gói 0.1.0 chưa bật unit khi cài: trên máy đã cài 0.1.0 chạy `sudo systemctl enable fm-agent` một lần, hoặc cài gói 0.2.0 trở lên.)
+
+### Tự cập nhật agent
+
+Agent từ bản 0.2.0 tự cài gói mới mà server phát, nếu gói có chữ ký ed25519 hợp lệ và phiên bản cao hơn bản đang chạy. Khóa riêng không nằm trên server.
+
+Tạo khóa, một lần, trên máy an toàn:
+
+```bash
+cargo xtask update-keygen --key ~/fm-secrets/fm-update.key   # khóa riêng: cất ngoại tuyến, không commit
+git add deploy/agent-update.pub && git commit -m "build: add agent update public key"
+```
+
+Build lại gói agent (khóa công khai được nhúng vào binary) và cài tay một lần lên mọi máy đang chạy bản chưa có khóa (0.1.0), theo mục trên.
+
+Mỗi lần phát hành:
+
+```bash
+# 1. Tăng version trong Cargo.toml (workspace), ví dụ 0.2.0 → 0.3.0
+# 2. Build gói
+docker build -f deploy/Dockerfile.server --target agent-deb --output dist .
+# 3. Ký, chép thành deploy/dist/fm-agent.deb + fm-agent.deb.sig
+cargo xtask sign --key ~/fm-secrets/fm-update.key --out deploy/dist dist/fm-agent_0.3.0-1_amd64.deb
+# 4. Bỏ dấu # ở dòng "- ./dist:/dist:ro" trong deploy/docker-compose.yml (lần đầu), rồi
+cd deploy && docker compose up -d --force-recreate
+```
+
+Khi server khởi động lại, mọi agent nối lại, thấy bản mới trong `welcome`, tải gói qua kênh mTLS, kiểm tra chữ ký và SHA-256, cài bằng `dpkg -i`, rồi tự khởi động lại. Trang **Cài agent** hiện phiên bản đã ký; cột phiên bản agent ở trang máy cho biết máy nào đã lên. Mỗi phiên bản chỉ được thử một lần trong 24 giờ trên mỗi máy; xem lỗi bằng `journalctl -u fm-agent | grep "agent update"`. Không có `dpkg-deb` trên máy ký thì thêm `--version 0.3.0`.
 
 ### Người dùng
 

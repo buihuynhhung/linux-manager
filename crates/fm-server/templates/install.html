@@ -7,6 +7,7 @@
   <dl>
     <dt>Tải về</dt><dd><code>{{ url }}</code> ({{ size_kib }} KiB)</dd>
     <dt>SHA-256</dt><dd><code class="secret">{{ sha }}</code></dd>
+    <dt>Chữ ký</dt><dd>{% if let Some(v) = signed_version %}Đã ký, phiên bản {{ v }}. Agent cũ hơn (từ bản có khóa công khai trở đi) tự tải, kiểm tra chữ ký và cài khi kết nối.{% else %}<span class="muted">Chưa ký: agent không tự cập nhật. Ký bằng <code>cargo xtask sign</code> (xem README).</span>{% endif %}</dd>
   </dl>
 </section>
 

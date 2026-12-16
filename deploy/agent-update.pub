@@ -1,0 +1,8 @@
+# Khóa công khai ed25519 để agent kiểm tra chữ ký gói tự cập nhật (bước 3.3).
+# Nhúng vào binary fm-agent lúc build (include_str!). Dòng bắt đầu bằng `#` là
+# chú thích; dòng còn lại là 64 ký tự hex. Chưa có khóa thì agent không tự
+# cập nhật.
+#
+# Tạo khóa (một lần, trên máy an toàn; khóa riêng không đưa vào repo):
+#   cargo xtask update-keygen --key ~/fm-secrets/fm-update.key
+# Lệnh ghi khóa công khai vào file này; commit file rồi build lại agent.

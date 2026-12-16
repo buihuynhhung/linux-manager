@@ -24,6 +24,10 @@ pub struct Welcome {
     /// thì coi là `false`.
     #[serde(default)]
     pub want_inventory: bool,
+    /// Server có gói agent đã ký (bước 3.3). Thiếu trường này (server cũ hoặc
+    /// chưa có gói ký) thì không có bản mới; agent cũ bỏ qua trường lạ.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_update: Option<crate::update::AgentUpdate>,
 }
 
 /// Một lệnh cho agent. Trên dây, `action` và `params` nằm cùng cấp với `cmd_id`:
