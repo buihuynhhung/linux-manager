@@ -1,6 +1,6 @@
 # Vận hành fleet-manager
 
-Hướng dẫn chi tiết để triển khai, cập nhật, sao lưu và chạy thử khi phát triển. Giới thiệu chung ở [README](../README.md), thiết kế ở [DESIGN.md](DESIGN.md).
+Hướng dẫn chi tiết để triển khai, cập nhật, sao lưu và chạy thử khi phát triển. Giới thiệu chung ở [README](../README.vi.md), thiết kế ở [DESIGN.md](DESIGN.md).
 
 ## Build
 
