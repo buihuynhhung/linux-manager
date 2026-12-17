@@ -1,141 +1,145 @@
 # fleet-manager
 
-**Quản lý cả dàn máy Ubuntu của công ty từ một trang web: biết máy nào đang bật, máy nào thiếu bản vá, rồi bấm một nút để cập nhật, khởi động lại hay tắt máy.**
+**English** · [Tiếng Việt](README.vi.md)
 
-Tự host, viết bằng Rust, gồm đúng hai binary. Không cần Landscape, Ubuntu Pro, Ansible hay một máy chủ cơ sở dữ liệu riêng. Hợp với văn phòng có vài chục máy trạm, kể cả máy ở chi nhánh hay ở nhà nối về qua VPN.
+**Manage your company's Ubuntu machines from one web page: see which ones are on, which ones are missing patches, then update, reboot or shut them down with one click.**
 
-![Danh sách máy: thẻ tóm tắt, bộ lọc, bản vá bảo mật và cảnh báo của từng máy](docs/screenshots/machines.png)
+Self-hosted, written in Rust, exactly two binaries. No Landscape, Ubuntu Pro, Ansible or separate database server required. A good fit for an office with a few dozen workstations, including machines at branch offices or at home that connect back over VPN.
 
-## Có phải thứ bạn đang tìm?
+> The web UI is currently in Vietnamese. The screenshots below show it with sample data.
 
-fleet-manager dành cho bạn nếu:
+![Machine list: summary cards, filters, security patches and warnings per machine](docs/screenshots/machines.png)
 
-- Bạn là IT của một công ty nhỏ hoặc vừa, quản lý **dưới 50 máy Ubuntu** (máy kế toán, kho, lễ tân, phòng lab…).
-- Bạn đang phải SSH vào từng máy để chạy `apt upgrade`, hoặc không chắc máy nào đã vá lỗ hổng mới nhất.
-- Bạn muốn biết ngay **máy nào cần chú ý**: thiếu bản vá bảo mật, chờ khởi động lại, sắp đầy đĩa, hay mất liên lạc nhiều ngày.
-- Bạn cần cho người khác xem tình trạng máy mà **không giao quyền root** hay quyền chạy lệnh.
-- Bạn muốn một công cụ **cài trong 10 phút**, chạy bằng Docker Compose, dữ liệu nằm gọn trong một file SQLite.
+## Is this what you're looking for?
 
-Không hợp nếu bạn cần điều khiển màn hình từ xa, quản lý Windows/macOS, biểu đồ hiệu năng dài hạn, đăng nhập bằng LDAP/AD, hoặc chạy script tùy ý trên máy trạm (cố ý không có, xem [Bảo mật](#bảo-mật)).
+fleet-manager is for you if:
 
-## Bạn làm được gì
+- You run IT for a small or mid-sized company and look after **fewer than 50 Ubuntu machines** (accounting, warehouse, front desk, lab PCs…).
+- You SSH into each machine to run `apt upgrade`, or you are not sure which machines have the latest security fixes.
+- You want to see at a glance **which machines need attention**: missing security patches, waiting for a reboot, disk almost full, or offline for days.
+- You need to let other people see machine status **without giving them root** or the ability to run commands.
+- You want a tool that **installs in 10 minutes**, runs on Docker Compose, and keeps all its data in a single SQLite file.
 
-### Nhìn toàn cảnh trong một trang
+It is not a fit if you need remote desktop, Windows/macOS management, long-term performance charts, LDAP/AD sign-in, or running arbitrary scripts on workstations (deliberately left out, see [Security](#security)).
 
-- Trạng thái **online/offline** theo thời gian thực (heartbeat 30 giây, trang tự cập nhật qua SSE, không cần F5).
-- Thẻ đếm nhanh: tổng số máy, online, có bản vá bảo mật, cần khởi động lại, **cần chú ý**. Bấm vào thẻ là lọc.
-- Lọc theo tên, IP, trạng thái, tag (phòng ban, tầng, chi nhánh…), việc cần làm. Xuất danh sách ra **CSV**.
+## What you can do
 
-### Biết rõ từng máy
+### See the whole fleet on one page
 
-![Chi tiết một máy: phần cứng, hệ điều hành, tình trạng hiện tại và các nút điều khiển](docs/screenshots/detail.png)
+- Real-time **online/offline** status (30-second heartbeat, the page updates itself over SSE, no refresh needed).
+- Quick count cards: total machines, online, with security patches, needing a reboot, **needing attention**. Click a card to filter.
+- Filter by name, IP, status, tag (department, floor, branch…) or pending action. Export the list to **CSV**.
 
-- Phần cứng (hãng, model, serial, BIOS, CPU, RAM), hệ điều hành, kernel, card mạng.
-- CPU, RAM, đĩa, uptime, ai đang đăng nhập.
-- Danh sách **bản cập nhật đang chờ**, đánh dấu riêng bản vá bảo mật.
-- Toàn bộ phần mềm đã cài (deb và snap). Trang **Phần mềm** tìm ngược lại: máy nào đang cài `anydesk`, máy nào còn Chrome bản cũ, và xuất kết quả ra CSV.
+### Know each machine in detail
 
-### Ra lệnh, từng máy hoặc hàng loạt
+![Machine detail: hardware, operating system, current state and control buttons](docs/screenshots/detail.png)
 
-- Bốn thao tác: **Làm mới**, **Cập nhật** (chỉ bản vá bảo mật hoặc tất cả, kể cả snap), **Khởi động lại**, **Tắt máy**.
-- Hẹn chờ 0–30 phút và gửi **lời nhắn hiện trên màn hình** người đang dùng máy ("Hãy lưu công việc…").
-- Chọn nhiều máy ở danh sách để làm cùng lúc. Thao tác nguy hiểm luôn có bước xác nhận lần hai.
-- Máy đang tắt? Lệnh **xếp hàng chờ** và chạy khi máy bật lại, trong hạn chót. Lệnh chưa chạy thì hủy được.
+- Hardware (vendor, model, serial, BIOS, CPU, RAM), operating system, kernel, network cards.
+- CPU, RAM, disk, uptime, and who is logged in.
+- **Pending updates**, with security patches marked separately.
+- All installed software (deb and snap). The **Software** page searches the other way round: which machines have `anydesk`, which still run an old Chrome, with CSV export.
 
-### Tự động hóa bảo trì
+### Send commands to one machine or many
 
-![Lịch bảo trì: vá bảo mật tối thứ Sáu, tắt máy kho cuối ngày](docs/screenshots/schedules.png)
+- Four actions: **Refresh**, **Update** (security patches only or everything, snaps included), **Reboot**, **Shut down**.
+- Delay by 0–30 minutes and show an **on-screen message** to whoever is using the machine ("Please save your work…").
+- Select several machines in the list to act on them at once. Dangerous actions always ask for a second confirmation.
+- Machine is off? The command **waits in a queue** and runs when the machine comes back, within a deadline. Commands that have not run yet can be cancelled.
 
-- **Lịch bảo trì** theo tuần: "vá bảo mật mọi máy 19:00 thứ Sáu", "tắt máy kho HCM 18:30 thứ Hai đến thứ Sáu".
-- Agent **tự cập nhật** khi có bản mới, chỉ nhận gói có chữ ký ed25519 hợp lệ. Khóa ký giữ ngoại tuyến, không nằm trên server.
+### Automate maintenance
 
-### Kiểm soát và truy vết
+![Maintenance schedules: security patches on Friday evening, warehouse machines shut down at the end of the day](docs/screenshots/schedules.png)
 
-![Lịch sử lệnh: ai ra lệnh gì, cho máy nào, kết quả và log](docs/screenshots/history.png)
+- Weekly **maintenance schedules**: "patch every machine at 19:00 on Friday", "shut down the HCM warehouse machines at 18:30 Monday to Friday".
+- The agent **updates itself** when a new version is out, and only accepts packages with a valid ed25519 signature. The signing key is kept offline, never on the server.
 
-- **Lịch sử lệnh** kèm mã thoát và log của từng lần chạy; lọc theo người, lệnh, trạng thái, ngày.
-- **Audit log** ghi mọi thao tác của admin (chỉ thêm, không sửa, không xóa), có lọc và phân trang.
-- Hai vai trò: `admin` ra lệnh và quản lý người dùng, `viewer` chỉ xem.
-- **Thu hồi máy** khi máy hỏng hoặc thanh lý: chứng chỉ bị vô hiệu ngay.
+### Control and audit
 
-## Cách hoạt động
+![Command history: who ran what, on which machine, result and log](docs/screenshots/history.png)
+
+- **Command history** with exit code and log for every run; filter by user, action, status and date.
+- **Audit log** of every admin action (append-only, no edits, no deletes), with filters and paging.
+- Two roles: `admin` sends commands and manages users, `viewer` can only look.
+- **Revoke a machine** when it breaks or is retired: its certificate stops working immediately.
+
+## How it works
 
 ```
- Trình duyệt admin ──HTTPS :443──►┌──────────── fm-server ────────────┐
-                                  │  Web UI (mật khẩu + TOTP, SSE)    │
-                                  │  Gateway agent (mTLS, presence)   │◄── WebSocket mTLS :8443 ── fm-agent (LAN)
-                                  │  SQLite fm.db                     │◄── WebSocket mTLS :8443 ── fm-agent (VPN)
-                                  └───────────────────────────────────┘
+ Admin browser ──HTTPS :443──►┌──────────── fm-server ────────────┐
+                              │  Web UI (password + TOTP, SSE)    │
+                              │  Agent gateway (mTLS, presence)   │◄── WebSocket mTLS :8443 ── fm-agent (LAN)
+                              │  SQLite fm.db                     │◄── WebSocket mTLS :8443 ── fm-agent (VPN)
+                              └───────────────────────────────────┘
 ```
 
-- **`fm-server`**: một binary chứa web UI, cổng cho agent và SQLite nhúng. Chạy trong Docker Compose; cần khoảng 1 vCPU, 512 MB RAM, 5 GB đĩa.
-- **`fm-agent`**: một binary tĩnh cài bằng gói `.deb`, chạy bằng systemd, dùng dưới 20 MB RAM. Agent **tự kết nối ra** server, nên máy trạm không phải mở cổng nào và vẫn quản lý được khi nằm sau NAT/VPN.
+- **`fm-server`**: one binary holding the web UI, the agent gateway and an embedded SQLite database. Runs in Docker Compose; needs about 1 vCPU, 512 MB RAM and 5 GB of disk.
+- **`fm-agent`**: one static binary installed from a `.deb` package, run by systemd, using under 20 MB of RAM. The agent **connects out** to the server, so workstations open no ports and can still be managed behind NAT or VPN.
 
-## Bắt đầu nhanh
+## Quick start
 
-**1. Dựng server** (máy có Docker, LAN và VPN đều tới được):
+**1. Set up the server** (a machine with Docker that both the LAN and the VPN can reach):
 
 ```bash
 git clone https://github.com/buihuynhhung/linux-manager && cd linux-manager/deploy
-echo 'FM_SERVER_NAMES=fm.congty.local,10.8.0.1' > .env   # tên/IP mà agent và trình duyệt dùng
+echo 'FM_SERVER_NAMES=fm.example.local,10.8.0.1' > .env  # names/IPs that agents and browsers use
 docker compose up -d --build
-docker compose logs fm-server | grep temporary_password  # mật khẩu tạm của admin
-docker compose cp fm-server:/data/ca/web-ca.crt .       # import vào trình duyệt
+docker compose logs fm-server | grep temporary_password  # admin's temporary password
+docker compose cp fm-server:/data/ca/web-ca.crt .        # import into your browser
 ```
 
-Mở `https://fm.congty.local`, đăng nhập bằng `admin` và mật khẩu tạm, đặt mật khẩu mới, quét mã TOTP.
+Open `https://fm.example.local`, sign in as `admin` with the temporary password, set a new password and scan the TOTP code.
 
-**2. Thêm máy**: vào trang **Cài agent** để lấy token và lệnh cài đúng cho server của bạn, rồi chạy trên máy Ubuntu:
+**2. Add machines**: open the **Install agent** page to get a token and the exact install commands for your server, then run them on the Ubuntu machine:
 
 ```bash
-curl -fk -o fm-agent.deb https://fm.congty.local:8443/download/fm-agent.deb
-echo "<sha256 trên trang Cài agent>  fm-agent.deb" | sha256sum -c
+curl -fk -o fm-agent.deb https://fm.example.local:8443/download/fm-agent.deb
+echo "<sha256 from the Install agent page>  fm-agent.deb" | sha256sum -c
 sudo dpkg -i fm-agent.deb
-sudo fm-agent enroll --server fm.congty.local:8443 --token <token>
+sudo fm-agent enroll --server fm.example.local:8443 --token <token>
 sudo systemctl start fm-agent
 ```
 
-Vài giây sau máy hiện trên trang danh sách, kèm đầy đủ phần cứng, phần mềm và bản cập nhật đang chờ.
+A few seconds later the machine shows up in the list, with its hardware, software and pending updates.
 
-Build từ mã nguồn, tự cập nhật agent, người dùng, backup và biến môi trường: xem [docs/OPERATIONS.md](docs/OPERATIONS.md).
+Building from source, agent self-update, users, backups and environment variables: see [docs/OPERATIONS.md](docs/OPERATIONS.md) (in Vietnamese).
 
-## Bảo mật
+## Security
 
-Một công cụ ra lệnh được cho mọi máy là mục tiêu hấp dẫn, nên fleet-manager được thiết kế để hỏng ít nhất có thể:
+A tool that can send commands to every machine is an attractive target, so fleet-manager is designed to fail as safely as possible:
 
-- **Không có đường chạy lệnh tùy ý.** Agent chỉ biết đúng 4 thao tác cố định; mọi tham số từ mạng được kiểm tra kiểu và phạm vi. Kể cả khi server bị chiếm, kẻ tấn công cũng không chạy được shell trên máy trạm.
-- **mTLS hai chiều** (TLS 1.3) giữa agent và server, CA nội bộ tự sinh. Khóa riêng của máy sinh ngay trên máy và không bao giờ rời máy; đăng ký bằng token dùng một lần, hết hạn sau 24 giờ.
-- **Đăng nhập mật khẩu (argon2id) + TOTP bắt buộc**, cookie `__Host-` `HttpOnly`/`Secure`/`SameSite=Strict`, CSP không cho script inline, chống dò mật khẩu.
-- **Gói agent có chữ ký** ed25519 cho tự cập nhật; khóa ký giữ ngoại tuyến.
-- Container chạy user không phải root, filesystem chỉ đọc trừ volume dữ liệu.
+- **No way to run arbitrary commands.** The agent knows exactly 4 fixed actions, and every parameter from the network is checked for type and range. Even if the server is compromised, an attacker cannot get a shell on a workstation.
+- **Mutual TLS** (TLS 1.3) between agent and server, with a self-generated internal CA. Each machine's private key is generated on the machine and never leaves it; enrollment uses a one-time token that expires after 24 hours.
+- **Password (argon2id) plus mandatory TOTP sign-in**, `__Host-` cookies with `HttpOnly`/`Secure`/`SameSite=Strict`, a CSP that blocks inline scripts, and brute-force protection.
+- **Signed agent packages** (ed25519) for self-update; the signing key stays offline.
+- The container runs as a non-root user with a read-only filesystem except for the data volume.
 
-Chỉ mở cổng 443 và 8443 cho LAN và dải VPN, không mở ra internet. Thư mục CA phải sao lưu riêng, mã hóa và cất ngoại tuyến (xem [OPERATIONS.md](docs/OPERATIONS.md#backup)).
+Open ports 443 and 8443 only to the LAN and the VPN range, never to the internet. Back up the CA directory separately, encrypted and offline (see [OPERATIONS.md](docs/OPERATIONS.md#backup)).
 
-## Công nghệ
+## Tech stack
 
-Rust (edition 2024) · axum · tokio · rustls · sqlx + SQLite (WAL) · askama + htmx (không Node, không bundler) · Docker Compose · systemd.
+Rust (edition 2024) · axum · tokio · rustls · sqlx + SQLite (WAL) · askama + htmx (no Node, no bundler) · Docker Compose · systemd.
 
-| Thư mục | Nội dung |
+| Directory | Contents |
 | --- | --- |
-| `crates/fm-proto` | Kiểu tin nhắn agent ↔ server, kiểm tra phạm vi ngay khi deserialize |
-| `crates/fm-agent` | Agent: đăng ký, kết nối, heartbeat, inventory, thực thi lệnh |
-| `crates/fm-server` | Server: CA, gateway, presence, hàng đợi lệnh, lịch, web UI, migration |
-| `deploy` | Dockerfile, docker-compose, unit systemd, script backup |
-| `docs` | [Thiết kế](docs/DESIGN.md), [vận hành](docs/OPERATIONS.md), các bước phát triển |
+| `crates/fm-proto` | Agent ↔ server message types, range-checked at deserialization |
+| `crates/fm-agent` | Agent: enrollment, connection, heartbeat, inventory, command execution |
+| `crates/fm-server` | Server: CA, gateway, presence, command queue, schedules, web UI, migrations |
+| `deploy` | Dockerfile, docker-compose, systemd unit, backup script |
+| `docs` | [Design](docs/DESIGN.md), [operations](docs/OPERATIONS.md), development steps (in Vietnamese) |
 
-## Phát triển
+## Development
 
-Quy ước làm việc ở [CLAUDE.md](CLAUDE.md), thiết kế ở [docs/DESIGN.md](docs/DESIGN.md). Chạy thử cục bộ ở [OPERATIONS.md](docs/OPERATIONS.md#chạy-thử-khi-phát-triển). Trước mỗi commit:
+Working conventions are in [CLAUDE.md](CLAUDE.md), the design in [docs/DESIGN.md](docs/DESIGN.md), and running it locally in [OPERATIONS.md](docs/OPERATIONS.md#chạy-thử-khi-phát-triển) (all in Vietnamese). Before each commit:
 
 ```bash
-cargo xtask dev-db        # DB mẫu cho sqlx::query!, chạy một lần sau khi clone hoặc thêm migration
+cargo xtask dev-db        # sample DB for sqlx::query!, run once after cloning or adding a migration
 cargo fmt --all
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-## Giấy phép
+## License
 
-Phát hành theo giấy phép MIT, xem [LICENSE](LICENSE).
+Released under the MIT License, see [LICENSE](LICENSE).
 
-<sub>Ảnh chụp màn hình dùng dữ liệu mẫu.</sub>
+<sub>Screenshots use sample data.</sub>
