@@ -39,7 +39,7 @@ workspace = true
 [package.metadata.deb]
 name = "fm-agent"
 maintainer = "fleet-manager <noreply@example.invalid>"
-copyright = "Internal use only"
+copyright = "2026 Bui Huynh Hung"
 extended-description = """\
 Agent của fleet-manager: giữ kết nối mTLS tới fm-server, gửi heartbeat và \
 inventory, và chỉ thực thi 4 action cố định (refresh, update, reboot, shutdown). \
