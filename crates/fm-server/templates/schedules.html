@@ -63,9 +63,14 @@
       <textarea name="message" maxlength="500" rows="2" placeholder="Hãy lưu công việc đang làm."></textarea>
     </label>
     <label>Máy
-      <select name="tag">
+      <select name="target">
         <option value="">Tất cả máy</option>
-        {% for t in tags %}<option value="{{ t }}">Tag {{ t }}</option>{% endfor %}
+        {% if !tags.is_empty() %}<optgroup label="Theo tag">
+          {% for t in tags %}<option value="tag:{{ t }}">Tag {{ t }}</option>{% endfor %}
+        </optgroup>{% endif %}
+        {% if !machines.is_empty() %}<optgroup label="Một máy">
+          {% for m in machines %}<option value="machine:{{ m.id }}">{{ m.hostname }}</option>{% endfor %}
+        </optgroup>{% endif %}
       </select>
     </label>
     <fieldset class="days">

@@ -70,15 +70,51 @@ struct ListTpl {
     is_admin: bool,
     schedules: Vec<ScheduleView>,
     tags: Vec<String>,
+    machines: Vec<MachineChoice>,
     days: Vec<DayBox>,
+}
+
+/// Một máy để chọn làm phạm vi lịch.
+#[derive(Debug, Clone)]
+pub struct MachineChoice {
+    pub id: i64,
+    pub hostname: String,
+}
+
+/// Mọi máy chưa thu hồi, theo tên.
+async fn machine_choices(state: &WebState) -> sqlx::Result<Vec<MachineChoice>> {
+    Ok(sqlx::query!(
+        r#"SELECT id AS "id!", hostname FROM machines
+           WHERE cert_fingerprint IS NOT NULL
+           ORDER BY hostname COLLATE NOCASE, id"#
+    )
+    .fetch_all(&state.pool)
+    .await?
+    .into_iter()
+    .map(|r| MachineChoice {
+        id: r.id,
+        hostname: r.hostname,
+    })
+    .collect())
+}
+
+/// "Tag X", "Máy Y" hoặc "Tất cả máy".
+fn target_text(tag: Option<&str>, hostname: Option<&str>) -> String {
+    match (tag, hostname) {
+        (Some(tag), _) => format!("Tag {tag}"),
+        (None, Some(host)) => format!("Máy {host}"),
+        (None, None) => "Tất cả máy".into(),
+    }
 }
 
 pub async fn list(user: AuthUser, State(state): State<WebState>) -> Response {
     let rows = match sqlx::query!(
         r#"SELECT s.id AS "id!", s.name, s.action, s.params_json, s.tag, s.weekdays, s.time_min,
-                  s.tz_offset_min, s.enabled, s.last_run_at, u.username AS "username?"
+                  s.tz_offset_min, s.enabled, s.last_run_at, u.username AS "username?",
+                  s.machine_id, m.hostname AS "hostname?", m.cert_fingerprint AS "fingerprint?"
            FROM schedules s
            LEFT JOIN users u ON u.id = s.created_by
+           LEFT JOIN machines m ON m.id = s.machine_id
            ORDER BY s.time_min, s.id"#
     )
     .fetch_all(&state.pool)
@@ -91,6 +127,10 @@ pub async fn list(user: AuthUser, State(state): State<WebState>) -> Response {
         Ok(t) => t,
         Err(err) => return internal_error(err),
     };
+    let machines = match machine_choices(&state).await {
+        Ok(m) => m,
+        Err(err) => return internal_error(err),
+    };
     let now = unix_now();
     let schedules = rows
         .into_iter()
@@ -101,9 +141,12 @@ pub async fn list(user: AuthUser, State(state): State<WebState>) -> Response {
                 name: r.name,
                 action: describe(&r.action, r.params_json.as_deref()),
                 danger: matches!(r.action.as_str(), "reboot" | "shutdown"),
-                target: match r.tag {
-                    Some(tag) => format!("Tag {tag}"),
-                    None => "Tất cả máy".into(),
+                target: match (r.machine_id, r.fingerprint) {
+                    (Some(_), None) => format!(
+                        "Máy {} (đã thu hồi)",
+                        r.hostname.as_deref().unwrap_or_default()
+                    ),
+                    _ => target_text(r.tag.as_deref(), r.hostname.as_deref()),
                 },
                 days: describe_weekdays(r.weekdays),
                 time: clock(r.time_min, r.tz_offset_min),
@@ -122,6 +165,7 @@ pub async fn list(user: AuthUser, State(state): State<WebState>) -> Response {
         user: user.nav(),
         schedules,
         tags,
+        machines,
         days: day_boxes(),
     })
 }
@@ -134,7 +178,7 @@ struct RawForm {
     mode: String,
     delay_min: String,
     message: String,
-    tag: String,
+    target: String,
     days: Vec<String>,
     time: String,
     tz: String,
@@ -151,7 +195,7 @@ impl RawForm {
                 "mode" => f.mode = value,
                 "delay_min" => f.delay_min = value,
                 "message" => f.message = value,
-                "tag" => f.tag = value,
+                "target" => f.target = value,
                 "day" => f.days.push(value),
                 "time" => f.time = value,
                 "tz" => f.tz = value,
@@ -182,7 +226,26 @@ fn parse_schedule(f: &RawForm) -> Result<NewSchedule, String> {
         ));
     }
     let action = parse_action(&f.action, &f.mode, &f.delay_min, &f.message)?;
-    let tag = crate::tags::normalize(&f.tag).map_err(|e| format!("Tag không hợp lệ: {e}."))?;
+    // "" = mọi máy, "tag:<tag>", "machine:<id>".
+    let (tag, machine_id) = match f.target.split_once(':') {
+        None if f.target.trim().is_empty() => (None, None),
+        Some(("tag", t)) => {
+            let tag = crate::tags::normalize(t).map_err(|e| format!("Tag không hợp lệ: {e}."))?;
+            (
+                Some(tag.ok_or_else(|| "Tag không hợp lệ.".to_owned())?),
+                None,
+            )
+        }
+        Some(("machine", id)) => (
+            None,
+            Some(
+                id.trim()
+                    .parse::<i64>()
+                    .map_err(|_| "Máy không hợp lệ.".to_owned())?,
+            ),
+        ),
+        _ => return Err("Chọn máy cho lịch.".into()),
+    };
     let mut weekdays = 0i64;
     for d in &f.days {
         let d: usize = d
@@ -209,6 +272,7 @@ fn parse_schedule(f: &RawForm) -> Result<NewSchedule, String> {
         name,
         action,
         tag,
+        machine_id,
         weekdays,
         time_min,
         tz_offset_min,
@@ -222,6 +286,8 @@ struct ConfirmTpl {
     s: NewSchedule,
     title: String,
     danger: bool,
+    /// Lịch cho đúng một máy.
+    single: bool,
     target: String,
     days: String,
     time: String,
@@ -230,19 +296,26 @@ struct ConfirmTpl {
     mode: String,
     delay_min: String,
     message: String,
-    tag: String,
+    target_value: String,
     day_values: Vec<usize>,
     time_value: String,
 }
 
 /// Số máy (chưa thu hồi) lịch sẽ chạm tới nếu chạy bây giờ.
-async fn count_targets(state: &WebState, tag: Option<&str>) -> sqlx::Result<i64> {
+async fn count_targets(
+    state: &WebState,
+    tag: Option<&str>,
+    machine_id: Option<i64>,
+) -> sqlx::Result<i64> {
     sqlx::query_scalar!(
         r#"SELECT COUNT(*) AS "n!: i64" FROM machines m
            WHERE m.cert_fingerprint IS NOT NULL
-             AND (? IS NULL OR EXISTS (SELECT 1 FROM json_each(m.tags) t WHERE t.value = ?))"#,
+             AND (? IS NULL OR EXISTS (SELECT 1 FROM json_each(m.tags) t WHERE t.value = ?))
+             AND (? IS NULL OR m.id = ?)"#,
         tag,
         tag,
+        machine_id,
+        machine_id,
     )
     .fetch_one(&state.pool)
     .await
@@ -269,6 +342,26 @@ pub async fn create(
         Ok(s) => s,
         Err(msg) => return fail(StatusCode::BAD_REQUEST, &msg),
     };
+    // Máy được chọn phải còn (chưa thu hồi), ở cả hai bước.
+    let hostname = match s.machine_id {
+        None => None,
+        Some(id) => match sqlx::query_scalar!(
+            "SELECT hostname FROM machines WHERE id = ? AND cert_fingerprint IS NOT NULL",
+            id
+        )
+        .fetch_optional(&state.pool)
+        .await
+        {
+            Ok(Some(h)) => Some(h),
+            Ok(None) => {
+                return fail(
+                    StatusCode::BAD_REQUEST,
+                    "Máy đã bị thu hồi hoặc không tồn tại. Tải lại trang rồi chọn lại.",
+                );
+            }
+            Err(err) => return internal_error(err),
+        },
+    };
     let now = unix_now();
     if raw.confirm == "1" {
         return match schedules::create(&state.pool, &s, user.id, now).await {
@@ -277,7 +370,7 @@ pub async fn create(
         };
     }
 
-    let machines = match count_targets(&state, s.tag.as_deref()).await {
+    let machines = match count_targets(&state, s.tag.as_deref(), s.machine_id).await {
         Ok(n) => usize::try_from(n).unwrap_or_default(),
         Err(err) => return internal_error(err),
     };
@@ -294,9 +387,11 @@ pub async fn create(
         user: user.nav(),
         title: format!("Tạo lịch “{}”?", s.name),
         danger: matches!(s.action, Action::Reboot(_) | Action::Shutdown(_)),
-        target: match &s.tag {
-            Some(tag) => format!("Các máy có tag {tag} (hiện có {machines} máy)"),
-            None => format!("Tất cả máy (hiện có {machines} máy)"),
+        single: s.machine_id.is_some(),
+        target: match (&s.tag, &hostname) {
+            (Some(tag), _) => format!("Các máy có tag {tag} (hiện có {machines} máy)"),
+            (None, Some(host)) => format!("Chỉ máy {host}"),
+            (None, None) => format!("Tất cả máy (hiện có {machines} máy)"),
         },
         days: describe_weekdays(s.weekdays),
         time: clock(s.time_min, s.tz_offset_min),
@@ -311,7 +406,11 @@ pub async fn create(
         action: describe(&name, params.as_deref()),
         delay_min,
         message,
-        tag: s.tag.clone().unwrap_or_default(),
+        target_value: match (&s.tag, s.machine_id) {
+            (Some(tag), _) => format!("tag:{tag}"),
+            (None, Some(id)) => format!("machine:{id}"),
+            (None, None) => String::new(),
+        },
         day_values: (0..7).filter(|d| s.weekdays & (1 << d) != 0).collect(),
         time_value: format!("{:02}:{:02}", s.time_min / 60, s.time_min % 60),
         s,
@@ -400,6 +499,7 @@ mod tests {
         assert_eq!(s.time_min, 22 * 60 + 30);
         assert_eq!(s.tz_offset_min, 420);
         assert_eq!(s.tag, None);
+        assert_eq!(s.machine_id, None);
         assert!(parse_schedule(&raw(&[], "22:30", "420")).is_err());
         assert!(parse_schedule(&raw(&["7"], "22:30", "420")).is_err());
         assert!(parse_schedule(&raw(&["0"], "24:00", "420")).is_err());
@@ -416,9 +516,17 @@ mod tests {
         f.delay_min = "31".into();
         assert!(parse_schedule(&f).is_err());
         f.delay_min = "10".into();
-        f.tag = "  phòng   kế toán ".into();
+        f.target = "tag:  phòng   kế toán ".into();
         let s = parse_schedule(&f).unwrap();
         assert_eq!(s.tag.as_deref(), Some("phòng kế toán"));
+        assert_eq!(s.machine_id, None);
+        f.target = "machine:12".into();
+        let s = parse_schedule(&f).unwrap();
+        assert_eq!((s.tag, s.machine_id), (None, Some(12)));
+        for bad in ["machine:x", "tag:  ", "host:1", "Kế toán"] {
+            f.target = bad.into();
+            assert!(parse_schedule(&f).is_err(), "{bad}");
+        }
         assert_eq!(parse_time(" 07:05 "), Some(425));
     }
 

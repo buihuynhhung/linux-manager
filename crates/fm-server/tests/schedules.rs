@@ -53,6 +53,7 @@ fn schedule(tag: Option<&str>) -> NewSchedule {
             mode: UpdateMode::Security,
         }),
         tag: tag.map(str::to_owned),
+        machine_id: None,
         weekdays: 1,
         time_min: 22 * 60,
         tz_offset_min: 7 * 60,
@@ -134,6 +135,26 @@ async fn all_machines_when_no_tag() {
         .await
         .unwrap();
     assert_eq!(schedules::run_due(&pool, &registry, AT).await, [ws1, ws2]);
+}
+
+#[tokio::test]
+async fn one_machine_only() {
+    let (pool, user, [_, ws2, ws3]) = setup().await;
+    let registry = Registry::default();
+    let mut s = schedule(None);
+    s.machine_id = Some(ws2);
+    schedules::create(&pool, &s, user, MON).await.unwrap();
+    // Máy đã thu hồi: lần chạy không tạo lệnh nào.
+    s.machine_id = Some(ws3);
+    schedules::create(&pool, &s, user, MON).await.unwrap();
+    assert_eq!(schedules::run_due(&pool, &registry, AT).await, [ws2]);
+    assert_eq!(
+        commands(&pool).await,
+        [(ws2, "update".to_owned(), Some(user))]
+    );
+    // Không nhận cả tag lẫn máy.
+    s.tag = Some("Kho".into());
+    assert!(schedules::create(&pool, &s, user, MON).await.is_err());
 }
 
 #[tokio::test]

@@ -10,15 +10,15 @@
     <dt>Ngày</dt><dd>{{ days }}</dd>
     <dt>Giờ</dt><dd>{{ time }}</dd>
   </dl>
-  {% if danger %}<p class="error">Đến giờ, lệnh này sẽ chạy trên mọi máy khớp điều kiện, kể cả máy thêm vào sau này.</p>{% endif %}
-  {% if machines == 0 %}<p class="muted">Hiện chưa có máy nào khớp; lịch vẫn được tạo và sẽ áp dụng cho máy khớp lúc đến giờ.</p>{% endif %}
+  {% if danger %}<p class="error">{% if single %}Đến giờ, lệnh này sẽ chạy trên máy đã chọn.{% else %}Đến giờ, lệnh này sẽ chạy trên mọi máy khớp điều kiện, kể cả máy thêm vào sau này.{% endif %}</p>{% endif %}
+  {% if machines == 0 && !single %}<p class="muted">Hiện chưa có máy nào khớp; lịch vẫn được tạo và sẽ áp dụng cho máy khớp lúc đến giờ.</p>{% endif %}
   <form method="post" action="/schedules" class="confirm">
     <input type="hidden" name="name" value="{{ s.name }}">
     <input type="hidden" name="action" value="{% match s.action %}{% when Action::Refresh %}refresh{% when Action::Update(_) %}update{% when Action::Reboot(_) %}reboot{% when Action::Shutdown(_) %}shutdown{% endmatch %}">
     <input type="hidden" name="mode" value="{{ mode }}">
     <input type="hidden" name="delay_min" value="{{ delay_min }}">
     <input type="hidden" name="message" value="{{ message }}">
-    <input type="hidden" name="tag" value="{{ tag }}">
+    <input type="hidden" name="target" value="{{ target_value }}">
     {% for d in day_values %}<input type="hidden" name="day" value="{{ d }}">{% endfor %}
     <input type="hidden" name="time" value="{{ time_value }}">
     <input type="hidden" name="tz" value="{{ s.tz_offset_min }}">
