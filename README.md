@@ -136,6 +136,6 @@ cargo test --workspace
 
 ## Giấy phép
 
-Mã nguồn nội bộ, không phát hành công khai (`LicenseRef-Proprietary`).
+Phát hành theo giấy phép MIT, xem [LICENSE](LICENSE).
 
 <sub>Ảnh chụp màn hình dùng dữ liệu mẫu.</sub>

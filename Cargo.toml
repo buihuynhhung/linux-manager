@@ -6,7 +6,7 @@ default-members = ["crates/fm-proto", "crates/fm-agent", "crates/fm-server"]
 [workspace.package]
 version = "0.2.0"
 edition = "2024"
-license = "LicenseRef-Proprietary"
+license = "MIT"
 publish = false
 
 [workspace.dependencies]
