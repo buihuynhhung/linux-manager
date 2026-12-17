@@ -72,7 +72,10 @@ pub fn describe_weekdays(weekdays: i64) -> String {
 pub struct NewSchedule {
     pub name: String,
     pub action: Action,
+    /// Chỉ máy có tag này. Không dùng cùng `machine_id`.
     pub tag: Option<String>,
+    /// Chỉ một máy. `tag` và `machine_id` đều `None` là mọi máy.
+    pub machine_id: Option<i64>,
     pub weekdays: i64,
     pub time_min: i64,
     pub tz_offset_min: i64,
@@ -85,18 +88,23 @@ pub async fn create(
     user_id: i64,
     now: i64,
 ) -> anyhow::Result<i64> {
+    anyhow::ensure!(
+        s.tag.is_none() || s.machine_id.is_none(),
+        "a schedule targets a tag or a machine, not both"
+    );
     let (action, params) = commands::split_action(&s.action)?;
     let mut tx = pool.begin().await?;
     let id = sqlx::query_scalar!(
         r#"INSERT INTO schedules
-             (name, action, params_json, tag, weekdays, time_min, tz_offset_min,
-              created_by, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+             (name, action, params_json, tag, machine_id, weekdays, time_min,
+              tz_offset_min, created_by, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            RETURNING id AS "id!""#,
         s.name,
         action,
         params,
         s.tag,
+        s.machine_id,
         s.weekdays,
         s.time_min,
         s.tz_offset_min,
@@ -120,6 +128,7 @@ pub async fn create(
             "action": action,
             "params": params_value,
             "tag": s.tag,
+            "machine_id": s.machine_id,
             "weekdays": s.weekdays,
             "time_min": s.time_min,
             "tz_offset_min": s.tz_offset_min,
@@ -188,7 +197,7 @@ pub async fn delete(pool: &SqlitePool, id: i64, actor: Actor, now: i64) -> sqlx:
 /// Chạy các lịch đến giờ. Trả về các máy vừa có lệnh mới (để báo trang web).
 pub async fn run_due(pool: &SqlitePool, registry: &Registry, now: i64) -> Vec<i64> {
     let rows = match sqlx::query!(
-        r#"SELECT s.id AS "id!", s.name, s.action, s.params_json, s.tag, s.weekdays,
+        r#"SELECT s.id AS "id!", s.name, s.action, s.params_json, s.tag, s.machine_id, s.weekdays,
                   s.time_min, s.tz_offset_min, s.created_by, s.created_at, s.last_run_at,
                   u.role AS "role?"
            FROM schedules s
@@ -220,6 +229,7 @@ pub async fn run_due(pool: &SqlitePool, registry: &Registry, now: i64) -> Vec<i6
             action: &r.action,
             params: r.params_json.as_deref(),
             tag: r.tag.as_deref(),
+            machine_id: r.machine_id,
             created_by: r.created_by,
             creator_admin: r.role.as_deref() == Some("admin"),
             at,
@@ -238,6 +248,7 @@ struct Run<'a> {
     action: &'a str,
     params: Option<&'a str>,
     tag: Option<&'a str>,
+    machine_id: Option<i64>,
     created_by: i64,
     creator_admin: bool,
     /// Giờ chạy dự kiến của lần này.
@@ -289,9 +300,12 @@ async fn run_one(
         r#"SELECT m.id AS "id!" FROM machines m
            WHERE m.cert_fingerprint IS NOT NULL
              AND (? IS NULL OR EXISTS (SELECT 1 FROM json_each(m.tags) t WHERE t.value = ?))
+             AND (? IS NULL OR m.id = ?)
            ORDER BY m.id"#,
         run.tag,
         run.tag,
+        run.machine_id,
+        run.machine_id,
     )
     .fetch_all(pool)
     .await?;

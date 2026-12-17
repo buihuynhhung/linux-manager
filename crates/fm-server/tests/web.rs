@@ -2298,7 +2298,7 @@ async fn schedules_need_confirmation_and_are_audited() {
     let web = start().await;
     let (full, _) = first_login(&web).await;
     let a = add_machine(&web, "ws-ketoan-01").await;
-    add_machine(&web, "ws-kho-01").await;
+    let kho = add_machine(&web, "ws-kho-01").await;
     sqlx::query!(
         r#"UPDATE machines SET tags = '["Kế toán"]' WHERE id = ?"#,
         a
@@ -2310,7 +2310,10 @@ async fn schedules_need_confirmation_and_are_audited() {
     let page = get(&web, "/schedules", Some(&full)).await;
     assert_eq!(page.status, StatusCode::OK);
     assert!(page.body.contains("Chưa có lịch nào."));
-    assert!(page.body.contains(r#"<option value="Kế toán">"#));
+    assert!(page.body.contains(r#"<option value="tag:Kế toán">"#));
+    assert!(page.body.contains(&format!(
+        r#"<option value="machine:{kho}">ws-kho-01</option>"#
+    )));
 
     let fields = [
         ("tz", "420"),
@@ -2319,7 +2322,7 @@ async fn schedules_need_confirmation_and_are_audited() {
         ("mode", "security"),
         ("delay_min", "10"),
         ("message", "Lưu bài nhé"),
-        ("tag", "Kế toán"),
+        ("target", "tag:Kế toán"),
         ("day", "4"),
         ("day", "5"),
         ("time", "22:30"),
@@ -2371,6 +2374,43 @@ async fn schedules_need_confirmation_and_are_audited() {
     assert!(page.body.contains("Restart tối thứ Sáu"));
     assert!(page.body.contains("Khởi động lại · chờ 10 phút"));
     assert!(page.body.contains("Đang bật"));
+
+    // Lịch cho đúng một máy; máy đã thu hồi thì bị từ chối.
+    let target = format!("machine:{kho}");
+    let mut one = fields.to_vec();
+    one[6] = ("target", &target);
+    let r = post(&web, "/schedules", Some(&full), &one).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert!(r.body.contains("Chỉ máy ws-kho-01"));
+    assert!(
+        r.body
+            .contains(&format!(r#"name="target" value="{target}""#))
+    );
+    one.push(("confirm", "1"));
+    let r = post(&web, "/schedules", Some(&full), &one).await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.body);
+    let (tag, machine) =
+        sqlx::query!("SELECT tag, machine_id FROM schedules ORDER BY id DESC LIMIT 1")
+            .fetch_one(&web.pool)
+            .await
+            .map(|r| (r.tag, r.machine_id))
+            .unwrap();
+    assert_eq!((tag, machine), (None, Some(kho)));
+    let page = get(&web, "/schedules", Some(&full)).await;
+    assert!(page.body.contains("Máy ws-kho-01"));
+    sqlx::query!("DELETE FROM schedules WHERE machine_id IS NOT NULL")
+        .execute(&web.pool)
+        .await
+        .unwrap();
+    sqlx::query!(
+        "UPDATE machines SET cert_fingerprint = NULL WHERE id = ?",
+        kho
+    )
+    .execute(&web.pool)
+    .await
+    .unwrap();
+    let r = post(&web, "/schedules", Some(&full), &one).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
 
     let path = format!("/schedules/{}/toggle", s.id);
     let r = post(&web, &path, Some(&full), &[("enabled", "0")]).await;
@@ -2435,6 +2475,11 @@ async fn schedules_need_confirmation_and_are_audited() {
     .unwrap();
     assert_eq!(
         audit,
-        ["schedule.create", "schedule.toggle", "schedule.delete"]
+        [
+            "schedule.create",
+            "schedule.create",
+            "schedule.toggle",
+            "schedule.delete"
+        ]
     );
 }
