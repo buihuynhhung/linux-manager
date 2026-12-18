@@ -733,6 +733,7 @@ async fn machine_list_and_detail_show_state_and_inventory() {
                 ips: vec!["10.8.0.12".parse().unwrap()],
                 logged_users: vec!["hung".into()],
                 user_activity: None,
+                top_procs: None,
             },
         )
         .await
@@ -1956,6 +1957,7 @@ fn heartbeat_with(disk_used: u64, ip: &str) -> Heartbeat {
         ips: vec![ip.parse().unwrap()],
         logged_users: vec![],
         user_activity: None,
+        top_procs: None,
     }
 }
 

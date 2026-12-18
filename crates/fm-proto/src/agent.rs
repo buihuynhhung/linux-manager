@@ -49,6 +49,136 @@ pub struct Heartbeat {
     /// `logged_users`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user_activity: Option<UserActivity>,
+    /// Các tiến trình ngốn CPU nhất trong chu kỳ vừa qua (tối đa
+    /// [`TOP_PROCS_MAX`]), để server phát hiện tiến trình chiếm CPU bất thường
+    /// kéo dài. Thiếu trường này (agent cũ) thì server không xét.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_procs: Option<TopProcs>,
+}
+
+/// Số tiến trình tối đa trong `heartbeat.top_procs`.
+pub const TOP_PROCS_MAX: usize = 5;
+/// Độ dài tối đa (byte) của tên tiến trình và tên user.
+pub const PROC_NAME_MAX_BYTES: usize = 64;
+/// Độ dài tối đa (byte) của đường dẫn exe.
+pub const PROC_EXE_MAX_BYTES: usize = 512;
+
+/// Một tiến trình đang chiếm CPU.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "TopProcRaw", into = "TopProcRaw")]
+pub struct TopProc {
+    pid: u32,
+    name: String,
+    exe: Option<String>,
+    user: Option<String>,
+    cpu_pct: CpuPct,
+}
+
+#[derive(Serialize, Deserialize)]
+struct TopProcRaw {
+    pid: u32,
+    name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    exe: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    user: Option<String>,
+    cpu_pct: CpuPct,
+}
+
+impl TopProc {
+    /// `cpu_pct` tính trên toàn máy (100 = mọi lõi bận). `exe` kết thúc bằng
+    /// `" (deleted)"` khi file đã bị xóa khỏi đĩa (như `/proc/<pid>/exe`).
+    pub fn new(
+        pid: u32,
+        name: String,
+        exe: Option<String>,
+        user: Option<String>,
+        cpu_pct: CpuPct,
+    ) -> Result<Self, ProtoError> {
+        let ok = |s: &str, max: usize| s.len() <= max && !s.chars().any(char::is_control);
+        if name.is_empty() || !ok(&name, PROC_NAME_MAX_BYTES) {
+            return Err(ProtoError::InvalidProcess);
+        }
+        if exe.as_deref().is_some_and(|e| !ok(e, PROC_EXE_MAX_BYTES)) {
+            return Err(ProtoError::InvalidProcess);
+        }
+        if user.as_deref().is_some_and(|u| !ok(u, PROC_NAME_MAX_BYTES)) {
+            return Err(ProtoError::InvalidProcess);
+        }
+        Ok(Self {
+            pid,
+            name,
+            exe,
+            user,
+            cpu_pct,
+        })
+    }
+
+    pub fn pid(&self) -> u32 {
+        self.pid
+    }
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+    pub fn exe(&self) -> Option<&str> {
+        self.exe.as_deref()
+    }
+    pub fn user(&self) -> Option<&str> {
+        self.user.as_deref()
+    }
+    pub fn cpu_pct(&self) -> CpuPct {
+        self.cpu_pct
+    }
+}
+
+impl TryFrom<TopProcRaw> for TopProc {
+    type Error = ProtoError;
+    fn try_from(r: TopProcRaw) -> Result<Self, Self::Error> {
+        Self::new(r.pid, r.name, r.exe, r.user, r.cpu_pct)
+    }
+}
+
+impl From<TopProc> for TopProcRaw {
+    fn from(p: TopProc) -> Self {
+        Self {
+            pid: p.pid,
+            name: p.name,
+            exe: p.exe,
+            user: p.user,
+            cpu_pct: p.cpu_pct,
+        }
+    }
+}
+
+/// Danh sách tiến trình ngốn CPU, tối đa [`TOP_PROCS_MAX`] phần tử.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(try_from = "Vec<TopProc>", into = "Vec<TopProc>")]
+pub struct TopProcs(Vec<TopProc>);
+
+impl TopProcs {
+    pub fn new(procs: Vec<TopProc>) -> Result<Self, ProtoError> {
+        if procs.len() > TOP_PROCS_MAX {
+            return Err(ProtoError::TooManyProcesses(procs.len()));
+        }
+        Ok(Self(procs))
+    }
+
+    pub fn as_slice(&self) -> &[TopProc] {
+        &self.0
+    }
+}
+
+impl TryFrom<Vec<TopProc>> for TopProcs {
+    type Error = ProtoError;
+    fn try_from(v: Vec<TopProc>) -> Result<Self, Self::Error> {
+        Self::new(v)
+    }
+}
+
+impl From<TopProcs> for Vec<TopProc> {
+    fn from(v: TopProcs) -> Self {
+        v.0
+    }
 }
 
 /// Mức hoạt động của người dùng trên máy, gộp mọi phiên đăng nhập (lớp `user`

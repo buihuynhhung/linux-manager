@@ -10,6 +10,7 @@ pub mod executor;
 pub mod inventory;
 pub mod metrics;
 mod pinned;
+pub mod procs;
 pub mod system;
 pub mod update;
 pub mod users;

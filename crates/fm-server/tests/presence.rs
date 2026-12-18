@@ -214,6 +214,7 @@ fn heartbeat() -> AgentMessage {
         ips: vec![],
         logged_users: vec![],
         user_activity: None,
+        top_procs: None,
     })
 }
 
