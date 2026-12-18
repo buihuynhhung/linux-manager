@@ -3,6 +3,11 @@
 #   cd deploy
 #   echo 'FM_SERVER_NAMES=fm.cba-ops,10.8.0.1' > .env   # tên/IP agent và trình duyệt dùng
 #   docker compose up -d --build
+#
+# Hoặc dùng image dựng sẵn trên GitHub Container Registry thay vì build:
+#
+#   echo 'FM_IMAGE=ghcr.io/buihuynhhung/linux-manager:0.2.0' >> .env
+#   docker compose pull && docker compose up -d
 #   docker compose logs fm-server | grep temporary_password   # mật khẩu tạm của admin (lần đầu)
 #
 # Chỉ mở cổng cho LAN và dải VPN: chặn từ WAN trên firewall, hoặc gắn cổng vào
@@ -13,7 +18,8 @@ services:
     build:
       context: ..
       dockerfile: deploy/Dockerfile.server
-    image: fm-server:latest
+    # FM_IMAGE trong .env để chạy image dựng sẵn (xem đầu file).
+    image: ${FM_IMAGE:-fm-server:latest}
     restart: unless-stopped
     ports:
       - "443:443"
