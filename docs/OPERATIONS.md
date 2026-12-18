@@ -41,7 +41,7 @@ docker compose exec fm-server /fm-server token create   # token đăng ký máy
 Không muốn build thì dùng image dựng sẵn trên GitHub Container Registry (mỗi bản phát hành có tag `X.Y.Z`, `X.Y` và `latest`):
 
 ```bash
-echo 'FM_IMAGE=ghcr.io/buihuynhhung/linux-manager:0.2.0' >> .env
+echo 'FM_IMAGE=ghcr.io/buihuynhhung/linux-manager:0.3.0' >> .env
 docker compose pull && docker compose up -d
 ```
 

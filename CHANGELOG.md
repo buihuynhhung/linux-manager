@@ -7,6 +7,8 @@ notes from the matching section below.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-19
+
 ### Added
 
 - **Security patches when a machine is idle** (`/auto-update`): policies for all
@@ -18,8 +20,15 @@ notes from the matching section below.
   Ubuntu's `unattended-upgrades` on its own timer.
 - The machine page shows whether someone is using the machine.
 
-Needs the new agent for the idle check; older agents are only treated as idle
-when nobody is logged in.
+### Upgrading from 0.2.0
+
+1. Back up the database (`docs/OPERATIONS.md`, Backup).
+2. Server: set `FM_IMAGE=ghcr.io/buihuynhhung/linux-manager:0.3.0`, put the
+   signed 0.3.0 package in `deploy/dist`, then
+   `docker compose pull && docker compose up -d --force-recreate`. The
+   migration runs on start.
+3. Agents update themselves to 0.3.0 once they reconnect. Until then a machine
+   is only treated as idle when nobody is logged in.
 
 ## [0.2.0] - 2026-12-18
 
@@ -84,5 +93,6 @@ sha256sum -c SHA256SUMS --ignore-missing
 `fm-agent_*.deb.sig` (when attached) is the ed25519 signature that agents
 check before self-updating.
 
-[Unreleased]: https://github.com/buihuynhhung/linux-manager/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/buihuynhhung/linux-manager/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/buihuynhhung/linux-manager/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/buihuynhhung/linux-manager/releases/tag/v0.2.0
