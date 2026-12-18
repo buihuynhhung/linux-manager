@@ -87,6 +87,8 @@ docker compose logs fm-server | grep temporary_password  # admin's temporary pas
 docker compose cp fm-server:/data/ca/web-ca.crt .        # import into your browser
 ```
 
+To skip the build, run the prebuilt image instead: `echo 'FM_IMAGE=ghcr.io/buihuynhhung/linux-manager:0.2.0' >> .env && docker compose pull && docker compose up -d`. Packages, binaries and checksums for each version are on the [Releases](https://github.com/buihuynhhung/linux-manager/releases) page; changes are listed in [CHANGELOG.md](CHANGELOG.md).
+
 Open `https://fm.example.local`, sign in as `admin` with the temporary password, set a new password and scan the TOTP code.
 
 **2. Add machines**: open the **Install agent** page to get a token and the exact install commands for your server, then run them on the Ubuntu machine:

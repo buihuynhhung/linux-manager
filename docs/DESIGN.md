@@ -336,6 +336,7 @@ Lần chạy đầu, server tự tạo hai CA nội bộ (kênh agent và trang 
 - Một workspace Cargo gồm 3 crate: `fm-proto` (các kiểu tin nhắn dùng chung), `fm-agent`, `fm-server`.
 - Build target `x86_64-unknown-linux-musl`. Bản phát hành build trong Docker trên image `rust:1-alpine` (musl là target mặc định ở đó, không cần `cross` hay `cargo-zigbuild`): `docker build -f deploy/Dockerfile.server .` ra image server, thêm `--target agent-deb --output dist` ra gói `.deb` của agent. Cấu hình `opt-level="z"`, `lto = true`, `strip = true`.
 - Dự kiến kích thước: agent khoảng 5 MB, server khoảng 15 MB.
+- **Phát hành**: đẩy tag `vX.Y.Z` (phải trùng `version` của workspace) thì `.github/workflows/release.yml` build bằng chính `deploy/Dockerfile.server`: đẩy image lên `ghcr.io/buihuynhhung/linux-manager` (tag `X.Y.Z`, `X.Y`, `latest`; chỉ `linux/amd64`), lấy gói `.deb` (`--target agent-deb`) và binary server (`--target server-bin`), tạo GitHub Release kèm `SHA256SUMS`, ghi chú lấy từ mục tương ứng của `CHANGELOG.md`. CI không có khóa ký: gói được ký ngoại tuyến bằng `cargo xtask sign` rồi tải `.sig` lên Release sau. Compose dùng `image: ${FM_IMAGE:-fm-server:latest}`: không đặt thì build tại chỗ như trước, đặt `FM_IMAGE` thì `docker compose pull` lấy image dựng sẵn.
 
 ## Lộ trình
 

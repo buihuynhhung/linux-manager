@@ -85,6 +85,8 @@ docker compose logs fm-server | grep temporary_password  # mật khẩu tạm c�
 docker compose cp fm-server:/data/ca/web-ca.crt .       # import vào trình duyệt
 ```
 
+Không muốn build thì chạy image dựng sẵn: `echo 'FM_IMAGE=ghcr.io/buihuynhhung/linux-manager:0.2.0' >> .env && docker compose pull && docker compose up -d`. Gói, binary và checksum của từng phiên bản có ở trang [Releases](https://github.com/buihuynhhung/linux-manager/releases); thay đổi ghi trong [CHANGELOG.md](CHANGELOG.md).
+
 Mở `https://fm.congty.local`, đăng nhập bằng `admin` và mật khẩu tạm, đặt mật khẩu mới, quét mã TOTP.
 
 **2. Thêm máy**: vào trang **Cài agent** để lấy token và lệnh cài đúng cho server của bạn, rồi chạy trên máy Ubuntu:

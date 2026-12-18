@@ -8,6 +8,10 @@
 # Build gói .deb của agent (binary tĩnh musl) mà không cần cài Rust:
 #
 #   docker build -f deploy/Dockerfile.server --target agent-deb --output dist .
+#
+# Chỉ lấy binary server (tài sản của GitHub Release):
+#
+#   docker build -f deploy/Dockerfile.server --target server-bin --output dist .
 
 # ---- build ---------------------------------------------------------------
 # Trên Alpine, Rust mặc định nhắm x86_64-unknown-linux-musl và link tĩnh.
@@ -25,6 +29,9 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     && cargo build --release --locked -p fm-server \
     && mkdir -p /out/data \
     && cp target/release/fm-server /out/fm-server
+
+FROM scratch AS server-bin
+COPY --from=builder /out/fm-server /
 
 # ---- gói .deb của agent ----------------------------------------------------
 # Dùng cho --target agent-deb, và được đóng vào image server ở /dist để máy

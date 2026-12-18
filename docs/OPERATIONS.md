@@ -38,6 +38,15 @@ docker compose cp fm-server:/data/ca/web-ca.crt .       # import vào trình duy
 docker compose exec fm-server /fm-server token create   # token đăng ký máy
 ```
 
+Không muốn build thì dùng image dựng sẵn trên GitHub Container Registry (mỗi bản phát hành có tag `X.Y.Z`, `X.Y` và `latest`):
+
+```bash
+echo 'FM_IMAGE=ghcr.io/buihuynhhung/linux-manager:0.2.0' >> .env
+docker compose pull && docker compose up -d
+```
+
+Nâng cấp: đổi `FM_IMAGE` sang bản mới rồi chạy lại hai lệnh trên. Gói `.deb` của agent và binary server cũng có ở trang [Releases](https://github.com/buihuynhhung/linux-manager/releases), kèm `SHA256SUMS`.
+
 Container chạy bằng user 10001, filesystem chỉ đọc trừ volume `/data`, healthcheck là `fm-server healthcheck`. Chỉ mở cổng 443 và 8443 cho LAN và dải VPN.
 
 ### Agent (gói .deb)
@@ -76,14 +85,23 @@ Build lại gói agent (khóa công khai được nhúng vào binary) và cài t
 Mỗi lần phát hành:
 
 ```bash
-# 1. Tăng version trong Cargo.toml (workspace), ví dụ 0.2.0 → 0.3.0
-# 2. Build gói
-docker build -f deploy/Dockerfile.server --target agent-deb --output dist .
-# 3. Ký, chép thành deploy/dist/fm-agent.deb + fm-agent.deb.sig
-cargo xtask sign --key ~/fm-secrets/fm-update.key --out deploy/dist dist/fm-agent_0.3.0-1_amd64.deb
-# 4. Bỏ dấu # ở dòng "- ./dist:/dist:ro" trong deploy/docker-compose.yml (lần đầu), rồi
-cd deploy && docker compose up -d --force-recreate
+# 1. Tăng version trong Cargo.toml (workspace), ví dụ 0.2.0 → 0.3.0, và chuyển mục
+#    [Unreleased] của CHANGELOG.md thành [0.3.0] - <ngày>. Commit, merge vào main.
+# 2. Đẩy tag: GitHub Actions (.github/workflows/release.yml) build image lên ghcr.io,
+#    build .deb + binary server, tạo Release kèm SHA256SUMS và ghi chú lấy từ CHANGELOG.
+git tag -a v0.3.0 -m "v0.3.0" && git push origin v0.3.0
+# 3. Khi Release xong: tải gói, ký ngoại tuyến, tải chữ ký lên Release
+gh release download v0.3.0 -p 'fm-agent_*.deb' -p SHA256SUMS
+sha256sum -c SHA256SUMS --ignore-missing
+cargo xtask sign --key ~/fm-secrets/fm-update.key fm-agent_0.3.0-1_amd64.deb
+gh release upload v0.3.0 fm-agent_0.3.0-1_amd64.deb.sig
+# 4. Đưa gói đã ký lên server: chép gói + .sig thành deploy/dist/fm-agent.deb và
+#    fm-agent.deb.sig (hoặc chạy lại bước 3 với --out deploy/dist), bỏ dấu # ở dòng
+#    "- ./dist:/dist:ro" trong deploy/docker-compose.yml (lần đầu), đổi FM_IMAGE rồi
+cd deploy && docker compose pull && docker compose up -d --force-recreate
 ```
+
+Không có `gh` thì tải và tải lên ở trang Release trên web (**Edit** → kéo file `.sig` vào ô tài sản). Tag phải trùng version trong `Cargo.toml` và CHANGELOG phải có mục của bản đó, nếu không workflow dừng. Không dùng GitHub Actions thì build tay như mục **Build** rồi ký như trên.
 
 Khi server khởi động lại, mọi agent nối lại, thấy bản mới trong `welcome`, tải gói qua kênh mTLS, kiểm tra chữ ký và SHA-256, cài bằng `dpkg -i`, rồi tự khởi động lại. Trang **Cài agent** hiện phiên bản đã ký; cột phiên bản agent ở trang máy cho biết máy nào đã lên. Mỗi phiên bản chỉ được thử một lần trong 24 giờ trên mỗi máy; xem lỗi bằng `journalctl -u fm-agent | grep "agent update"`. Không có `dpkg-deb` trên máy ký thì thêm `--version 0.3.0`.
 
