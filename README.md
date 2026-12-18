@@ -14,7 +14,7 @@ Self-hosted, written in Rust, exactly two binaries. No Landscape, Ubuntu Pro, An
 
 fleet-manager is for you if:
 
-- You run IT for a small or mid-sized company and look after **fewer than 50 Ubuntu machines** (accounting, warehouse, front desk, lab PCs…).
+- You run IT for a small or mid-sized company and look after **a fleet of Ubuntu machines** (accounting, warehouse, front desk, lab PCs…).
 - You SSH into each machine to run `apt upgrade`, or you are not sure which machines have the latest security fixes.
 - You want to see at a glance **which machines need attention**: missing security patches, waiting for a reboot, disk almost full, or offline for days.
 - You need to let other people see machine status **without giving them root** or the ability to run commands.

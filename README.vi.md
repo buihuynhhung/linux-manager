@@ -12,7 +12,7 @@ Tự host, viết bằng Rust, gồm đúng hai binary. Không cần Landscape, 
 
 fleet-manager dành cho bạn nếu:
 
-- Bạn là IT của một công ty nhỏ hoặc vừa, quản lý **dưới 50 máy Ubuntu** (máy kế toán, kho, lễ tân, phòng lab…).
+- Bạn là IT của một công ty nhỏ hoặc vừa, quản lý **một dàn máy Ubuntu** (máy kế toán, kho, lễ tân, phòng lab…).
 - Bạn đang phải SSH vào từng máy để chạy `apt upgrade`, hoặc không chắc máy nào đã vá lỗ hổng mới nhất.
 - Bạn muốn biết ngay **máy nào cần chú ý**: thiếu bản vá bảo mật, chờ khởi động lại, sắp đầy đĩa, hay mất liên lạc nhiều ngày.
 - Bạn cần cho người khác xem tình trạng máy mà **không giao quyền root** hay quyền chạy lệnh.
