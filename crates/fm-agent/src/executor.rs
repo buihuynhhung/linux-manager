@@ -135,7 +135,7 @@ impl<S: System> Inner<S> {
             Action::Update(params) => {
                 let _busy = self.busy.lock().await;
                 tracing::info!(%cmd_id, mode = ?params.mode, "update started");
-                let outcome = actions::update(&self.system, params.mode).await;
+                let outcome = actions::update(&self.system, params.mode, params.low_priority).await;
                 // Thu lại inventory: số bản cập nhật, cờ cần khởi động lại.
                 self.inventory.request_refresh();
                 self.finish(&cmd, outcome);

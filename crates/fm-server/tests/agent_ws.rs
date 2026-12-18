@@ -44,6 +44,7 @@ impl Metrics for FakeMetrics {
             uptime_s: 3600,
             ips: vec!["10.8.0.12".parse().unwrap()],
             logged_users: vec!["hung".into()],
+            user_activity: None,
         }
     }
 }

@@ -134,6 +134,30 @@ pub fn snapd_snaps(body: &[u8]) -> anyhow::Result<Vec<Package>> {
     Ok(out)
 }
 
+/// Giá trị cuối cùng của `key` (không phân biệt hoa thường) trong một file
+/// cấu hình apt dạng `Key "value";`. Bỏ chú thích `//` và `#`. Không hiểu
+/// cú pháp lồng `APT { Periodic { … } }` (Ubuntu không dùng cho khóa này).
+pub fn apt_conf_value(text: &str, key: &str) -> Option<String> {
+    let mut found = None;
+    for line in text.lines() {
+        let line = line.split("//").next().unwrap_or_default().trim();
+        if line.starts_with('#') {
+            continue;
+        }
+        let Some((k, rest)) = line.split_once(char::is_whitespace) else {
+            continue;
+        };
+        if !k.eq_ignore_ascii_case(key) {
+            continue;
+        }
+        let rest = rest.trim().trim_end_matches(';').trim();
+        if let Some(v) = rest.strip_prefix('"').and_then(|r| r.strip_suffix('"')) {
+            found = Some(v.to_owned());
+        }
+    }
+    found
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -190,5 +214,31 @@ N: There is 1 additional version. Please use the '-a' switch to see it
         let body = br#"{"type":"error","status-code":401,"result":{"message":"access denied"}}"#;
         assert!(snapd_snaps(body).is_err());
         assert!(snapd_snaps(b"not json").is_err());
+    }
+
+    #[test]
+    fn reads_apt_periodic_setting() {
+        let text = "\
+APT::Periodic::Update-Package-Lists \"1\";
+// APT::Periodic::Unattended-Upgrade \"0\";
+apt::periodic::unattended-upgrade   \"1\" ;
+# APT::Periodic::Unattended-Upgrade \"0\";
+";
+        assert_eq!(
+            apt_conf_value(text, "APT::Periodic::Unattended-Upgrade").as_deref(),
+            Some("1")
+        );
+        assert_eq!(
+            apt_conf_value(
+                "APT::Periodic::Unattended-Upgrade \"0\";\n",
+                "APT::Periodic::Unattended-Upgrade"
+            )
+            .as_deref(),
+            Some("0")
+        );
+        assert_eq!(
+            apt_conf_value("", "APT::Periodic::Unattended-Upgrade"),
+            None
+        );
     }
 }

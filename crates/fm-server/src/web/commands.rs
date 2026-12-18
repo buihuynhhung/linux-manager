@@ -290,7 +290,10 @@ fn parse_form(f: &CommandForm) -> Result<Action, String> {
                 "all" => UpdateMode::All,
                 _ => return Err("Chọn kiểu cập nhật: bảo mật hoặc tất cả.".into()),
             };
-            Ok(Action::Update(UpdateParams { mode }))
+            Ok(Action::Update(UpdateParams {
+                mode,
+                low_priority: false,
+            }))
         }
         "reboot" => Ok(Action::Reboot(power()?)),
         "shutdown" => Ok(Action::Shutdown(power()?)),
@@ -630,7 +633,8 @@ mod tests {
         assert!(matches!(
             parse_form(&form("update", "security", "", "")),
             Ok(Action::Update(UpdateParams {
-                mode: UpdateMode::Security
+                mode: UpdateMode::Security,
+                low_priority: false,
             }))
         ));
         assert!(parse_form(&form("update", "", "", "")).is_err());

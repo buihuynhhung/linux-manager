@@ -72,13 +72,16 @@ where
 
         let mut packages = from_files.debs;
         packages.extend(snaps);
-        Ok(build(
-            from_files.hardware,
-            from_files.os,
-            network,
-            packages,
-            updates,
-            from_files.reboot_required,
+        Ok(with_auto_upgrades(
+            build(
+                from_files.hardware,
+                from_files.os,
+                network,
+                packages,
+                updates,
+                from_files.reboot_required,
+            ),
+            Some(from_files.auto_upgrades),
         ))
     }
 }
@@ -88,6 +91,7 @@ struct FromFiles {
     os: OsInfo,
     debs: Vec<Package>,
     reboot_required: bool,
+    auto_upgrades: bool,
 }
 
 /// Giá trị giữ chỗ mà nhà sản xuất để lại trong DMI, coi như không có.
@@ -151,13 +155,54 @@ fn read_files(files: &dyn Files) -> anyhow::Result<FromFiles> {
         .map(|text| dpkg::parse_status(&text))
         .unwrap_or_default();
     let reboot_required = files.read("/var/run/reboot-required")?.is_some();
+    let auto_upgrades = auto_upgrades_enabled(files, &debs)?;
 
     Ok(FromFiles {
         hardware,
         os,
         debs,
         reboot_required,
+        auto_upgrades,
     })
+}
+
+/// File cấu hình apt chứa `APT::Periodic::Unattended-Upgrade` trên Ubuntu,
+/// theo thứ tự apt đọc (file sau ghi đè file trước).
+const APT_PERIODIC_FILES: [&str; 2] = [
+    "/etc/apt/apt.conf.d/10periodic",
+    "/etc/apt/apt.conf.d/20auto-upgrades",
+];
+
+/// `unattended-upgrades` đã cài và được bật chạy hằng ngày (timer
+/// `apt-daily-upgrade` của Ubuntu sẽ tự cài bản vá).
+fn auto_upgrades_enabled(files: &dyn Files, debs: &[Package]) -> anyhow::Result<bool> {
+    if !debs.iter().any(|p| p.name == "unattended-upgrades") {
+        return Ok(false);
+    }
+    let mut value = None;
+    for path in APT_PERIODIC_FILES {
+        if let Some(text) = files.read(path)?
+            && let Some(v) = parse::apt_conf_value(&text, "APT::Periodic::Unattended-Upgrade")
+        {
+            value = Some(v);
+        }
+    }
+    Ok(value.is_some_and(|v| !v.is_empty() && v != "0"))
+}
+
+/// Gắn cờ `unattended-upgrades` vào inventory và tính lại hash.
+pub fn with_auto_upgrades(mut inv: Inventory, auto_upgrades: Option<bool>) -> Inventory {
+    inv.auto_upgrades = auto_upgrades;
+    inv.hash = content_hash(&Content {
+        hardware: &inv.hardware,
+        os: &inv.os,
+        network: &inv.network,
+        packages: &inv.packages,
+        updates: &inv.updates,
+        reboot_required: inv.reboot_required,
+        auto_upgrades: inv.auto_upgrades,
+    });
+    inv
 }
 
 /// Sắp xếp mọi danh sách (để hash không phụ thuộc thứ tự đọc) rồi tính hash.
@@ -189,6 +234,7 @@ pub fn build(
         packages: &packages,
         updates: &updates,
         reboot_required,
+        auto_upgrades: None,
     });
     Inventory {
         hash,
@@ -198,6 +244,7 @@ pub fn build(
         packages,
         updates,
         reboot_required,
+        auto_upgrades: None,
     }
 }
 
@@ -210,6 +257,9 @@ struct Content<'a> {
     packages: &'a [Package],
     updates: &'a [PendingUpdate],
     reboot_required: bool,
+    /// Bỏ khi `None` để hash của inventory cũ không đổi.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    auto_upgrades: Option<bool>,
 }
 
 fn content_hash(content: &Content<'_>) -> InventoryHash {

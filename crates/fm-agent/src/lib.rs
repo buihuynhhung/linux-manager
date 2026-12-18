@@ -1,6 +1,7 @@
 //! fm-agent: thư viện dùng chung cho binary và test.
 
 pub mod actions;
+pub mod activity;
 pub mod commands;
 pub mod config;
 pub mod connection;

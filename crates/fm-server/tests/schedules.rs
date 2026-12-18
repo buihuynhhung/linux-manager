@@ -51,6 +51,7 @@ fn schedule(tag: Option<&str>) -> NewSchedule {
         name: "Vá tối thứ Hai".into(),
         action: Action::Update(UpdateParams {
             mode: UpdateMode::Security,
+            low_priority: false,
         }),
         tag: tag.map(str::to_owned),
         machine_id: None,

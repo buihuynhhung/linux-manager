@@ -44,6 +44,24 @@ pub struct Heartbeat {
     pub uptime_s: u64,
     pub ips: Vec<IpAddr>,
     pub logged_users: Vec<String>,
+    /// Người dùng có đang thao tác trên máy không (logind). Thiếu trường này
+    /// (agent cũ, hoặc agent không đọc được logind) thì server chỉ biết
+    /// `logged_users`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_activity: Option<UserActivity>,
+}
+
+/// Mức hoạt động của người dùng trên máy, gộp mọi phiên đăng nhập (lớp `user`
+/// của logind: desktop, tty, ssh).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum UserActivity {
+    /// Không có phiên người dùng nào.
+    NoSession,
+    /// Có ít nhất một phiên đang được dùng (không rảnh, không khóa màn hình).
+    Active,
+    /// Mọi phiên đều rảnh hoặc khóa màn hình, ít nhất `idle_s` giây.
+    Idle { idle_s: u64 },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -104,6 +122,10 @@ pub struct Inventory {
     pub packages: Vec<Package>,
     pub updates: Vec<PendingUpdate>,
     pub reboot_required: bool,
+    /// `unattended-upgrades` của Ubuntu có đang tự cài bản vá hằng ngày không.
+    /// `None`: agent cũ hoặc không xác định được.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_upgrades: Option<bool>,
 }
 
 /// Các trường đọc từ `/sys/class/dmi/id/*` có thể thiếu (máy ảo), nên là `Option`.

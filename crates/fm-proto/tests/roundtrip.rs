@@ -99,10 +99,41 @@ fn heartbeat() {
         uptime_s: 86_400,
         ips: vec![ip("10.8.0.12"), ip("fe80::1")],
         logged_users: vec!["hung".into()],
+        user_activity: None,
     }));
     assert_eq!(json["type"], "heartbeat");
     assert_eq!(json["cpu_pct"], 12.5);
     assert_eq!(json["ips"][0], "10.8.0.12");
+    // Không có thông tin hoạt động thì không gửi trường này (agent cũ cũng thế).
+    assert!(json.get("user_activity").is_none());
+}
+
+#[test]
+fn heartbeat_user_activity() {
+    let mut hb = Heartbeat {
+        cpu_pct: CpuPct::new(3.0).unwrap(),
+        mem_used: 1,
+        mem_total: 2,
+        disks: vec![],
+        uptime_s: 60,
+        ips: vec![],
+        logged_users: vec!["hung".into()],
+        user_activity: Some(UserActivity::Idle { idle_s: 900 }),
+    };
+    let json = agent(AgentMessage::Heartbeat(hb.clone()));
+    assert_eq!(
+        json["user_activity"],
+        serde_json::json!({"state": "idle", "idle_s": 900})
+    );
+    hb.user_activity = Some(UserActivity::NoSession);
+    let json = agent(AgentMessage::Heartbeat(hb.clone()));
+    assert_eq!(json["user_activity"]["state"], "no_session");
+    hb.user_activity = Some(UserActivity::Active);
+    let json = agent(AgentMessage::Heartbeat(hb));
+    assert_eq!(json["user_activity"]["state"], "active");
+    // Trạng thái lạ bị từ chối.
+    let bad = r#"{"type":"heartbeat","v":1,"cpu_pct":1,"mem_used":1,"mem_total":2,"disks":[],"uptime_s":1,"ips":[],"logged_users":[],"user_activity":{"state":"away"}}"#;
+    assert!(serde_json::from_str::<AgentFrame>(bad).is_err());
 }
 
 #[test]
@@ -148,6 +179,7 @@ fn inventory() {
             security: true,
         }],
         reboot_required: true,
+        auto_upgrades: None,
     })));
     assert_eq!(json["type"], "inventory");
     assert_eq!(json["packages"][1]["source"], "snap");
@@ -178,6 +210,7 @@ fn inventory_virtual_machine_without_dmi() {
         packages: vec![],
         updates: vec![],
         reboot_required: false,
+        auto_upgrades: None,
     })));
 }
 
@@ -257,10 +290,35 @@ fn command_refresh() {
 #[test]
 fn command_update() {
     for (mode, name) in [(UpdateMode::Security, "security"), (UpdateMode::All, "all")] {
-        let json = command(Action::Update(UpdateParams { mode }));
+        let json = command(Action::Update(UpdateParams {
+            mode,
+            low_priority: false,
+        }));
         assert_eq!(json["action"], "update");
         assert_eq!(json["params"]["mode"], name);
+        assert!(json["params"].get("low_priority").is_none());
     }
+    let json = command(Action::Update(UpdateParams {
+        mode: UpdateMode::Security,
+        low_priority: true,
+    }));
+    assert_eq!(json["params"]["low_priority"], true);
+    // Server cũ không gửi trường này: mặc định false.
+    let old = r#"{"type":"command","v":1,"cmd_id":"6f1c2a4e-1b2c-4d3e-8f00-112233445566","expires_at":1,"action":"update","params":{"mode":"all"}}"#;
+    let ServerFrame {
+        msg: ServerMessage::Command(cmd),
+        ..
+    } = serde_json::from_str(old).unwrap()
+    else {
+        panic!("expected a command")
+    };
+    assert_eq!(
+        cmd.action,
+        Action::Update(UpdateParams {
+            mode: UpdateMode::All,
+            low_priority: false,
+        })
+    );
 }
 
 #[test]

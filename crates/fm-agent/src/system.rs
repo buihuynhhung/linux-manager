@@ -44,7 +44,21 @@ pub struct Run {
     /// Biến môi trường thêm vào (ngoài `LC_ALL=C` luôn có).
     pub env: Vec<(&'static str, String)>,
     pub timeout: Duration,
+    /// Chạy qua `nice -n 19 ionice -c 3` (CPU và đĩa ưu tiên thấp nhất); các
+    /// tiến trình con (dpkg, postinst) kế thừa độ ưu tiên này.
+    pub low_priority: bool,
 }
+
+/// Tiền tố của lần chạy ưu tiên thấp; hai chương trình có đường dẫn cố định.
+pub const LOW_PRIORITY_PREFIX: [&str; 7] = [
+    "/usr/bin/nice",
+    "-n",
+    "19",
+    "/usr/bin/ionice",
+    "-c",
+    "3",
+    "--",
+];
 
 impl Run {
     pub fn new(prog: Prog, args: &[&str], timeout: Duration) -> Self {
@@ -53,7 +67,13 @@ impl Run {
             args: args.iter().map(|a| (*a).to_owned()).collect(),
             env: Vec::new(),
             timeout,
+            low_priority: false,
         }
+    }
+
+    pub fn low_priority(mut self, on: bool) -> Self {
+        self.low_priority = on;
+        self
     }
 
     pub fn env(mut self, key: &'static str, value: impl Into<String>) -> Self {
@@ -64,6 +84,11 @@ impl Run {
 
 impl fmt::Display for Run {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.low_priority {
+            for p in LOW_PRIORITY_PREFIX {
+                write!(f, "{p} ")?;
+            }
+        }
         f.write_str(self.prog.path())?;
         for a in &self.args {
             write!(f, " {a}")?;
@@ -141,7 +166,14 @@ const DPKG_LOCKS: [&str; 4] = [
 
 impl System for HostSystem {
     async fn run(&self, run: &Run) -> Result<Output, RunError> {
-        let mut cmd = tokio::process::Command::new(run.prog.path());
+        let mut cmd = if run.low_priority {
+            let (first, rest) = LOW_PRIORITY_PREFIX.split_at(1);
+            let mut c = tokio::process::Command::new(first[0]);
+            c.args(rest).arg(run.prog.path());
+            c
+        } else {
+            tokio::process::Command::new(run.prog.path())
+        };
         cmd.args(&run.args)
             .env("LC_ALL", "C")
             .stdin(Stdio::null())
@@ -303,5 +335,10 @@ mod tests {
     fn display_shows_the_command_line() {
         let r = Run::new(Prog::AptGet, &["-y", "update"], Duration::from_secs(1));
         assert_eq!(r.to_string(), "/usr/bin/apt-get -y update");
+        let r = r.low_priority(true);
+        assert_eq!(
+            r.to_string(),
+            "/usr/bin/nice -n 19 /usr/bin/ionice -c 3 -- /usr/bin/apt-get -y update"
+        );
     }
 }

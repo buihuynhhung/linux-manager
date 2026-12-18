@@ -1,10 +1,12 @@
-//! Số liệu gửi trong heartbeat: CPU, RAM, đĩa, uptime, IP, người đang đăng nhập.
+//! Số liệu gửi trong heartbeat: CPU, RAM, đĩa, uptime, IP, người đang đăng nhập
+//! và họ có đang thao tác không.
 
 use std::collections::BTreeSet;
 use std::net::IpAddr;
 
-use fm_proto::{CpuPct, DiskUsage, Heartbeat};
+use fm_proto::{CpuPct, DiskUsage, Heartbeat, UserActivity};
 use sysinfo::{Disks, Networks, System};
+use tokio::sync::watch;
 
 /// Nguồn số liệu; bản giả dùng trong test.
 pub trait Metrics: Send {
@@ -30,6 +32,8 @@ pub struct SystemMetrics {
     sys: System,
     disks: Disks,
     networks: Networks,
+    /// Bản đọc logind mới nhất (xem [`crate::activity`]).
+    activity: Option<watch::Receiver<Option<UserActivity>>>,
 }
 
 impl SystemMetrics {
@@ -41,7 +45,14 @@ impl SystemMetrics {
             sys,
             disks: Disks::new_with_refreshed_list()?,
             networks: Networks::new_with_refreshed_list()?,
+            activity: None,
         })
+    }
+
+    /// Gửi kèm mức hoạt động của người dùng trong heartbeat.
+    pub fn with_activity(mut self, activity: watch::Receiver<Option<UserActivity>>) -> Self {
+        self.activity = Some(activity);
+        self
     }
 }
 
@@ -87,6 +98,7 @@ impl Metrics for SystemMetrics {
             uptime_s: System::uptime().unwrap_or(0),
             ips: ips.into_iter().collect(),
             logged_users: crate::users::logged_users(),
+            user_activity: self.activity.as_ref().and_then(|a| *a.borrow()),
         }
     }
 }

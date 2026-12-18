@@ -32,6 +32,7 @@ impl Metrics for FakeMetrics {
             uptime_s: 1,
             ips: vec![],
             logged_users: vec![],
+            user_activity: None,
         }
     }
 }

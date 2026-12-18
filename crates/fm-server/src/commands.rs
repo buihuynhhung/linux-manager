@@ -454,6 +454,7 @@ mod tests {
             Action::Refresh,
             Action::Update(UpdateParams {
                 mode: UpdateMode::Security,
+                low_priority: false,
             }),
             Action::Reboot(PowerParams {
                 delay_min: DelayMin::new(5).unwrap(),
@@ -482,6 +483,7 @@ mod tests {
         assert_eq!(default_ttl(&Action::Refresh), 15 * 60);
         let update = Action::Update(UpdateParams {
             mode: UpdateMode::All,
+            low_priority: false,
         });
         assert_eq!(default_ttl(&update), 24 * 3600);
     }

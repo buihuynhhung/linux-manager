@@ -58,6 +58,11 @@ pub enum Action {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateParams {
     pub mode: UpdateMode,
+    /// Chạy apt với độ ưu tiên CPU và đĩa thấp (`nice`, `ionice`) để người
+    /// đang dùng máy ít bị chậm; dùng cho lệnh tự cập nhật khi máy rảnh.
+    /// Thiếu trường này (server cũ) là `false`; agent cũ bỏ qua trường lạ.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub low_priority: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

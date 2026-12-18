@@ -107,7 +107,7 @@ async fn update_all_runs_apt_dist_upgrade_and_snap_refresh() {
         ok("Hit:1 http://archive.ubuntu.com noble InRelease\n"),
     );
     sys.reply(Prog::AptGet, ok("0 upgraded, 0 newly installed\n"));
-    let out = actions::update(&sys, UpdateMode::All).await;
+    let out = actions::update(&sys, UpdateMode::All, false).await;
 
     assert_eq!(out.status, ResultStatus::Done);
     assert_eq!(out.exit_code, Some(0));
@@ -126,7 +126,7 @@ async fn update_all_runs_apt_dist_upgrade_and_snap_refresh() {
 #[tokio::test(start_paused = true)]
 async fn update_security_uses_unattended_upgrade_only() {
     let sys = Arc::new(FakeSystem::default());
-    let out = actions::update(&sys, UpdateMode::Security).await;
+    let out = actions::update(&sys, UpdateMode::Security, false).await;
     assert_eq!(out.status, ResultStatus::Done);
     assert_eq!(sys.lines(), [APT_UPDATE, "/usr/bin/unattended-upgrade -v"]);
     assert_eq!(
@@ -136,12 +136,30 @@ async fn update_security_uses_unattended_upgrade_only() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn low_priority_update_runs_every_step_under_nice_and_ionice() {
+    let sys = Arc::new(FakeSystem {
+        interrupted: true,
+        ..FakeSystem::default()
+    });
+    let out = actions::update(&sys, UpdateMode::Security, true).await;
+    assert_eq!(out.status, ResultStatus::Done);
+    let runs = sys.runs();
+    assert_eq!(runs.len(), 3);
+    assert!(runs.iter().all(|r| r.low_priority));
+    assert!(
+        sys.lines()[2]
+            .starts_with("/usr/bin/nice -n 19 /usr/bin/ionice -c 3 -- /usr/bin/unattended-upgrade")
+    );
+    assert!(out.log.contains("low CPU and disk priority"));
+}
+
+#[tokio::test(start_paused = true)]
 async fn interrupted_dpkg_is_repaired_first() {
     let sys = Arc::new(FakeSystem {
         interrupted: true,
         ..FakeSystem::default()
     });
-    let out = actions::update(&sys, UpdateMode::Security).await;
+    let out = actions::update(&sys, UpdateMode::Security, false).await;
     assert_eq!(out.status, ResultStatus::Done);
     assert_eq!(
         sys.lines()[0],
@@ -156,7 +174,7 @@ async fn waits_for_the_dpkg_lock() {
     // Bị giữ ở lần kiểm tra đầu và 2 lần thăm dò sau (mỗi 5 giây).
     sys.locked_checks.store(3, Ordering::SeqCst);
     let start = Instant::now();
-    let out = actions::update(&sys, UpdateMode::Security).await;
+    let out = actions::update(&sys, UpdateMode::Security, false).await;
     assert_eq!(start.elapsed(), Duration::from_secs(15));
     assert_eq!(out.status, ResultStatus::Done);
     assert!(out.log.contains("dpkg is locked"));
@@ -168,7 +186,7 @@ async fn gives_up_after_ten_minutes_of_dpkg_lock() {
     let sys = Arc::new(FakeSystem::default());
     sys.locked_checks.store(u32::MAX, Ordering::SeqCst);
     let start = Instant::now();
-    let out = actions::update(&sys, UpdateMode::All).await;
+    let out = actions::update(&sys, UpdateMode::All, false).await;
     assert_eq!(start.elapsed(), Duration::from_secs(600));
     assert_eq!(out.status, ResultStatus::Failed);
     assert!(sys.runs().is_empty(), "nothing runs while dpkg is locked");
@@ -178,7 +196,7 @@ async fn gives_up_after_ten_minutes_of_dpkg_lock() {
 async fn failed_apt_update_stops_the_update() {
     let sys = Arc::new(FakeSystem::default());
     sys.reply(Prog::AptGet, exit(100, "E: Could not resolve host\n"));
-    let out = actions::update(&sys, UpdateMode::All).await;
+    let out = actions::update(&sys, UpdateMode::All, false).await;
     assert_eq!(out.status, ResultStatus::Failed);
     assert_eq!(out.exit_code, Some(100));
     assert_eq!(sys.lines(), [APT_UPDATE]);
@@ -191,7 +209,7 @@ async fn snap_refresh_runs_even_if_apt_fails_and_is_skipped_without_snapd() {
     sys.reply(Prog::AptGet, ok(""));
     sys.reply(Prog::AptGet, exit(1, "dpkg error"));
     sys.reply(Prog::Snap, Err(RunError::NotFound("/usr/bin/snap")));
-    let out = actions::update(&sys, UpdateMode::All).await;
+    let out = actions::update(&sys, UpdateMode::All, false).await;
     assert_eq!(out.status, ResultStatus::Failed);
     assert_eq!(out.exit_code, Some(1), "first failing step");
     assert_eq!(sys.runs().len(), 3);
@@ -384,6 +402,7 @@ async fn update_runs_in_the_background_and_log_is_capped() {
         3,
         Action::Update(UpdateParams {
             mode: UpdateMode::All,
+            low_priority: false,
         }),
     ));
     // handle trả về ngay; ack đã nằm trong hộp thư.

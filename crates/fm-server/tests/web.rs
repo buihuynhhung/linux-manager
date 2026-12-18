@@ -689,6 +689,7 @@ fn sample_inventory() -> Inventory {
             },
         ],
         reboot_required: true,
+        auto_upgrades: None,
     }
 }
 
@@ -731,6 +732,7 @@ async fn machine_list_and_detail_show_state_and_inventory() {
                 uptime_s: 2 * 86_400 + 3600,
                 ips: vec!["10.8.0.12".parse().unwrap()],
                 logged_users: vec!["hung".into()],
+                user_activity: None,
             },
         )
         .await
@@ -1953,6 +1955,7 @@ fn heartbeat_with(disk_used: u64, ip: &str) -> Heartbeat {
         uptime_s: 60,
         ips: vec![ip.parse().unwrap()],
         logged_users: vec![],
+        user_activity: None,
     }
 }
 
@@ -2208,6 +2211,7 @@ async fn history_and_audit_filter_and_paginate() {
         other,
         &fm_proto::Action::Update(fm_proto::UpdateParams {
             mode: fm_proto::UpdateMode::All,
+            low_priority: false,
         }),
         fm_server::audit::Actor::User(admin),
         now,
