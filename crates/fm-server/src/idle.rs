@@ -224,6 +224,7 @@ mod tests {
             ips: vec![],
             logged_users: vec![],
             user_activity: None,
+            top_procs: None,
         };
         assert_eq!(UserState::from_heartbeat(&hb), UserState::Nobody);
         hb.logged_users.push("hung".into());

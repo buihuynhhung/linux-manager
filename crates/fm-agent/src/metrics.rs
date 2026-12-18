@@ -41,6 +41,7 @@ impl SystemMetrics {
         let mut sys = System::new()?;
         // Lần đọc CPU đầu tiên làm mốc; tải CPU tính theo chênh lệch giữa hai lần.
         sys.refresh_cpu_usage();
+        crate::procs::refresh(&mut sys);
         Ok(Self {
             sys,
             disks: Disks::new_with_refreshed_list()?,
@@ -60,6 +61,7 @@ impl Metrics for SystemMetrics {
     fn heartbeat(&mut self) -> Heartbeat {
         self.sys.refresh_cpu_usage();
         self.sys.refresh_memory();
+        crate::procs::refresh(&mut self.sys);
         self.disks.refresh(true);
         self.networks.refresh(true);
 
@@ -99,6 +101,7 @@ impl Metrics for SystemMetrics {
             ips: ips.into_iter().collect(),
             logged_users: crate::users::logged_users(),
             user_activity: self.activity.as_ref().and_then(|a| *a.borrow()),
+            top_procs: Some(crate::procs::top_procs(&self.sys)),
         }
     }
 }

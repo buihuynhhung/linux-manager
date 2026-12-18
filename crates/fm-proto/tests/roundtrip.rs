@@ -100,6 +100,7 @@ fn heartbeat() {
         ips: vec![ip("10.8.0.12"), ip("fe80::1")],
         logged_users: vec!["hung".into()],
         user_activity: None,
+        top_procs: None,
     }));
     assert_eq!(json["type"], "heartbeat");
     assert_eq!(json["cpu_pct"], 12.5);
@@ -119,6 +120,7 @@ fn heartbeat_user_activity() {
         ips: vec![],
         logged_users: vec!["hung".into()],
         user_activity: Some(UserActivity::Idle { idle_s: 900 }),
+        top_procs: None,
     };
     let json = agent(AgentMessage::Heartbeat(hb.clone()));
     assert_eq!(
@@ -374,5 +376,59 @@ fn parses_hand_written_wire_format() {
             hostname: Hostname::new("ws1".into()).unwrap(),
             inventory_hash: None,
         })
+    );
+}
+
+#[test]
+fn heartbeat_top_procs() {
+    let p = |pid, name: &str, exe: Option<&str>, pct| {
+        TopProc::new(
+            pid,
+            name.into(),
+            exe.map(Into::into),
+            Some("hung".into()),
+            CpuPct::new(pct).unwrap(),
+        )
+        .unwrap()
+    };
+    let hb = Heartbeat {
+        cpu_pct: CpuPct::new(97.0).unwrap(),
+        mem_used: 1,
+        mem_total: 2,
+        disks: vec![],
+        uptime_s: 60,
+        ips: vec![],
+        logged_users: vec![],
+        user_activity: None,
+        top_procs: Some(
+            TopProcs::new(vec![
+                p(4242, "xmrig", Some("/tmp/.x/xmrig (deleted)"), 95.5),
+                p(1, "systemd", None, 1.0),
+            ])
+            .unwrap(),
+        ),
+    };
+    let json = agent(AgentMessage::Heartbeat(hb));
+    assert_eq!(json["top_procs"][0]["name"], "xmrig");
+    assert_eq!(json["top_procs"][0]["pid"], 4242);
+    assert_eq!(json["top_procs"][0]["exe"], "/tmp/.x/xmrig (deleted)");
+    // exe trống thì không gửi.
+    assert!(json["top_procs"][1].get("exe").is_none());
+
+    let base = r#"{"type":"heartbeat","v":1,"cpu_pct":1,"mem_used":1,"mem_total":2,"disks":[],"uptime_s":1,"ips":[],"logged_users":[],"top_procs":"#;
+    let parse = |procs: &str| serde_json::from_str::<AgentFrame>(&format!("{base}{procs}}}"));
+    assert!(parse(r#"[{"pid":1,"name":"a","cpu_pct":5}]"#).is_ok());
+    // Quá 5 tiến trình, tên rỗng, ký tự điều khiển, %CPU ngoài phạm vi: từ chối.
+    let one = r#"{"pid":1,"name":"a","cpu_pct":5}"#;
+    assert!(parse(&format!("[{}]", [one; 6].join(","))).is_err());
+    assert!(parse(r#"[{"pid":1,"name":"","cpu_pct":5}]"#).is_err());
+    assert!(parse(r#"[{"pid":1,"name":"a\u0007","cpu_pct":5}]"#).is_err());
+    assert!(parse(r#"[{"pid":1,"name":"a","cpu_pct":150}]"#).is_err());
+    let long = "x".repeat(600);
+    assert!(
+        parse(&format!(
+            r#"[{{"pid":1,"name":"a","exe":"{long}","cpu_pct":5}}]"#
+        ))
+        .is_err()
     );
 }

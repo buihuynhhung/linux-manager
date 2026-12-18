@@ -51,6 +51,7 @@ It is not a fit if you need remote desktop, Windows/macOS management, long-term 
 ![Maintenance schedules: security patches on Friday evening, warehouse machines shut down at the end of the day](docs/screenshots/schedules.png)
 
 - Weekly **maintenance schedules**: "patch every machine at 19:00 on Friday", "shut down the HCM warehouse machines at 18:30 Monday to Friday".
+- **High CPU alerts**: a process holding more than 70% of a machine's CPU for 10 minutes, or the whole machine above 90% for 15 minutes, raises an alert that names the process. Processes running from `/tmp`, hidden folders or a deleted binary, or named like a coin miner, are flagged as suspicious. Known heavy programs can be allowed per tag.
 - **Patch when idle**: pick all machines, a tag, or one machine, and security patches install by themselves once nobody has touched the machine (or the screen is locked) for 15 minutes and the CPU is quiet, at the lowest CPU and disk priority. An optional time window keeps it to evenings or lunch breaks.
 - The agent **updates itself** when a new version is out, and only accepts packages with a valid ed25519 signature. The signing key is kept offline, never on the server.
 

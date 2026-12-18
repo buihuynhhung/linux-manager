@@ -70,6 +70,7 @@ impl Metrics for FakeMetrics {
             ips: vec![],
             logged_users: vec![],
             user_activity: None,
+            top_procs: None,
         }
     }
 }

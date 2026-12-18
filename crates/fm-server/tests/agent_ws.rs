@@ -45,6 +45,7 @@ impl Metrics for FakeMetrics {
             ips: vec!["10.8.0.12".parse().unwrap()],
             logged_users: vec!["hung".into()],
             user_activity: Some(UserActivity::Idle { idle_s: 600 }),
+            top_procs: None,
         }
     }
 }

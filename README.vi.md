@@ -49,6 +49,7 @@ Không hợp nếu bạn cần điều khiển màn hình từ xa, quản lý Wi
 ![Lịch bảo trì: vá bảo mật tối thứ Sáu, tắt máy kho cuối ngày](docs/screenshots/schedules.png)
 
 - **Lịch bảo trì** theo tuần: "vá bảo mật mọi máy 19:00 thứ Sáu", "tắt máy kho HCM 18:30 thứ Hai đến thứ Sáu".
+- **Cảnh báo CPU cao**: một tiến trình chiếm trên 70% CPU toàn máy suốt 10 phút, hoặc cả máy trên 90% suốt 15 phút, sinh cảnh báo kèm tên tiến trình. Tiến trình chạy từ `/tmp`, thư mục ẩn, file đã bị xóa hoặc mang tên giống phần mềm đào coin được đánh dấu đáng ngờ. Phần mềm nặng quen thuộc có thể cho phép theo tag.
 - **Vá khi máy rảnh**: chọn mọi máy, một tag hoặc một máy; bản vá bảo mật tự cài khi không ai thao tác (hoặc đã khóa màn hình) 15 phút và CPU thấp, chạy ở độ ưu tiên CPU và đĩa thấp nhất. Có thể giới hạn trong khung giờ, ví dụ buổi tối hoặc giờ nghỉ trưa.
 - Agent **tự cập nhật** khi có bản mới, chỉ nhận gói có chữ ký ed25519 hợp lệ. Khóa ký giữ ngoại tuyến, không nằm trên server.
 

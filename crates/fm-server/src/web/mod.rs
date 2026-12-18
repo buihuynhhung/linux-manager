@@ -1,6 +1,7 @@
 //! Trang quản lý ở cổng 443: HTML render phía server (askama) + htmx, file
 //! tĩnh nhúng vào binary (rust-embed), cập nhật online/offline qua SSE.
 
+mod alerts;
 mod autoupdate;
 mod commands;
 mod csv;
@@ -135,6 +136,11 @@ pub fn router(state: WebState) -> Router {
             "/machines/{id}/commands",
             get(commands::recent).post(commands::create),
         )
+        .route("/machines/{id}/cpu-alerts", get(alerts::machine_alerts))
+        .route("/alerts", get(alerts::list))
+        .route("/alerts/{id}/ack", post(alerts::ack))
+        .route("/alerts/ignores", post(alerts::add_ignore))
+        .route("/alerts/ignores/{id}/delete", post(alerts::delete_ignore))
         .route("/history", get(history::history))
         .route("/history/{cmd_id}", get(commands::command_detail))
         .route("/history/{cmd_id}/cancel", post(commands::cancel))

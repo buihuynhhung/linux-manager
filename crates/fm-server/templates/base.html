@@ -13,7 +13,7 @@
 <header class="top">
   <nav class="nav">
     <a class="brand" href="/">Fleet manager</a>
-    {% if !user.is_empty() %}<a href="/">Máy</a> <a href="/software">Phần mềm</a> <a href="/history">Lịch sử</a> <a href="/schedules">Lịch bảo trì</a> <a href="/auto-update">Tự cập nhật</a> <a href="/audit">Audit</a> <a href="/install">Cài agent</a>{% if user.admin %} <a href="/users">Người dùng</a>{% endif %}{% endif %}
+    {% if !user.is_empty() %}<a href="/">Máy</a> <a href="/software">Phần mềm</a> <a href="/alerts">Cảnh báo</a> <a href="/history">Lịch sử</a> <a href="/schedules">Lịch bảo trì</a> <a href="/auto-update">Tự cập nhật</a> <a href="/audit">Audit</a> <a href="/install">Cài agent</a>{% if user.admin %} <a href="/users">Người dùng</a>{% endif %}{% endif %}
   </nav>
   {% if !user.is_empty() %}
   <form method="post" action="/logout" class="logout">

@@ -1,5 +1,6 @@
 use thiserror::Error;
 
+use crate::agent::TOP_PROCS_MAX;
 use crate::bounded::{
     DELAY_MIN_MAX, HEARTBEAT_INTERVAL_MAX_S, HEARTBEAT_INTERVAL_MIN_S, LOG_MAX_BYTES,
     NOTIFY_MESSAGE_MAX_BYTES,
@@ -27,6 +28,12 @@ pub enum ProtoError {
 
     #[error("cpu_pct must be a finite number in 0..=100")]
     CpuPctOutOfRange,
+
+    #[error("process entry has an empty, too long or malformed field")]
+    InvalidProcess,
+
+    #[error("top_procs has {0} entries, limit is {TOP_PROCS_MAX}")]
+    TooManyProcesses(usize),
 
     #[error("enroll token is malformed")]
     InvalidToken,
