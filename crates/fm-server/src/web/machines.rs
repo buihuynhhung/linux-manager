@@ -104,6 +104,8 @@ pub struct MachineRow {
     pub agent_outdated: bool,
     /// Offline quá [`STALE_SECS`].
     pub stale: bool,
+    /// Cảnh báo CPU đang mở hoặc chưa ai xem.
+    pub cpu_alert: Option<super::alerts::AlertBadge>,
 }
 
 impl MachineRow {
@@ -111,10 +113,15 @@ impl MachineRow {
         self.disk_pct.is_some_and(|p| p >= DISK_WARN_PCT)
     }
 
-    /// Có bản vá bảo mật, cần khởi động lại, đĩa gần đầy, agent cũ hoặc
-    /// offline lâu.
+    /// Có bản vá bảo mật, cần khởi động lại, đĩa gần đầy, agent cũ, offline
+    /// lâu hoặc có cảnh báo CPU chưa xem.
     pub fn needs_attention(&self) -> bool {
-        self.security > 0 || self.reboot || self.disk_warn() || self.agent_outdated || self.stale
+        self.security > 0
+            || self.reboot
+            || self.disk_warn()
+            || self.agent_outdated
+            || self.stale
+            || self.cpu_alert.is_some()
     }
 }
 
@@ -409,6 +416,7 @@ async fn query_rows(
     .await?;
     let latest = state.package.as_ref().and_then(|p| p.version());
     let now = unix_now();
+    let mut badges = super::alerts::attention_badges(state).await?;
     Ok(rows
         .into_iter()
         .map(|r| {
@@ -448,6 +456,7 @@ async fn query_rows(
                     .max(),
                 agent_outdated,
                 stale: !online && r.last_seen.is_some_and(|t| now - t > STALE_SECS),
+                cpu_alert: badges.remove(&r.id),
             }
         })
         .filter(|row| filter.matches(row))
@@ -535,6 +544,7 @@ pub async fn export_csv(
             "Đĩa đầy nhất (%)",
             "Agent cũ",
             "Offline lâu",
+            "Cảnh báo CPU",
             "Tag",
         ],
         rows.into_iter().map(|r| {
@@ -561,6 +571,10 @@ pub async fn export_csv(
                 r.disk_pct.map(|p| p.to_string()).unwrap_or_default(),
                 yes(r.agent_outdated),
                 yes(r.stale),
+                r.cpu_alert
+                    .as_ref()
+                    .map(|a| a.text.clone())
+                    .unwrap_or_default(),
                 r.tags.join(", "),
             ]
         }),
@@ -622,6 +636,8 @@ pub struct LiveView {
     pub users: Vec<String>,
     /// "Đang dùng máy", "Rảnh 20 phút"…; `None` khi agent cũ không báo.
     pub activity: Option<String>,
+    /// Tiến trình ngốn CPU nhất (rỗng khi agent cũ không báo).
+    pub procs: Vec<super::alerts::ProcView>,
     pub updated_at: Option<TimeView>,
 }
 
@@ -694,6 +710,7 @@ struct DetailTpl {
     inv: Option<InventoryView>,
     packages: PackagesTpl,
     recent: super::commands::RecentTpl,
+    cpu_alerts: super::alerts::MachineAlertsTpl,
     /// Bản cập nhật đang chờ, bản vá bảo mật trước.
     updates: Vec<UpdateView>,
 }
@@ -834,7 +851,7 @@ async fn load_detail(
 
     let live = sqlx::query!(
         "SELECT cpu_pct, mem_used, mem_total, disk_json, uptime, ips_json,
-                logged_users_json, user_activity_json, updated_at
+                logged_users_json, user_activity_json, top_procs_json, updated_at
          FROM machine_state WHERE machine_id = ?",
         id
     )
@@ -859,6 +876,7 @@ async fn load_detail(
             ips: ips.iter().map(ToString::to_string).collect(),
             users: parse_json(id, "logged_users_json", &s.logged_users_json).unwrap_or_default(),
             activity: activity_text(s.user_activity_json.as_deref()),
+            procs: super::alerts::proc_views(s.top_procs_json.as_deref()),
             updated_at: time_view(s.updated_at),
         }
     });
@@ -919,6 +937,7 @@ async fn load_detail(
         inv,
         packages: query_packages(state, id, "").await?,
         recent: super::commands::recent_tpl(state, id, is_admin).await?,
+        cpu_alerts: super::alerts::machine_tpl(state, id, is_admin).await?,
     }))
 }
 

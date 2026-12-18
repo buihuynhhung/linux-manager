@@ -6,6 +6,7 @@ pub mod auth;
 pub mod autoupdate;
 pub mod commands;
 pub mod config;
+pub mod cpualert;
 pub mod db;
 pub mod enroll;
 pub mod gateway;

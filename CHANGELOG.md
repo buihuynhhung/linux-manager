@@ -7,6 +7,18 @@ notes from the matching section below.
 
 ## [Unreleased]
 
+### Added
+
+- **High CPU alerts** (`/alerts`): the server raises an alert when one process
+  uses more than 70% of a machine's CPU for 10 minutes, or the whole machine
+  stays above 90% for 15 minutes. Processes that run from a temporary or hidden
+  directory, whose binary was deleted, that look like a coin miner, or that
+  borrow a kernel thread name are flagged as suspicious. Admins can mark alerts
+  as seen and allow known heavy processes (all machines or one tag). Machines
+  with an open or unseen alert count as needing attention.
+- The agent reports its five busiest processes in each heartbeat; the machine
+  page lists them.
+
 ## [0.3.0] - 2026-12-19
 
 ### Added

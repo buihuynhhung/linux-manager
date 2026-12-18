@@ -56,6 +56,15 @@
     <dt>IP</dt><dd>{% for ip in live.ips %}{{ ip }}{% if !loop.last %}, {% endif %}{% endfor %}</dd>
     {% for d in live.disks %}<dt>Đĩa {{ d.mount }}</dt><dd>{{ d.used }} / {{ d.total }} ({{ d.pct }}%)</dd>{% endfor %}
   </dl>
+  {% if !live.procs.is_empty() %}
+  <h3 class="small">Tiến trình ngốn CPU</h3>
+  <table class="list compact">
+    <thead><tr><th>Tiến trình</th><th>User</th><th>CPU</th></tr></thead>
+    <tbody>
+    {% for p in live.procs %}<tr><td title="{{ p.exe }}">{{ p.name }} <span class="muted small">pid {{ p.pid }}</span>{% if let Some(s) = p.suspicious %} <span class="badge err" title="{{ s }}">đáng ngờ</span>{% endif %}</td><td>{{ p.user }}</td><td>{{ p.pct }}</td></tr>{% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
   {% if let Some(t) = live.updated_at %}<p class="muted small">Heartbeat <time datetime="{{ t.iso }}">{{ t.text }}</time></p>{% endif %}
   {% else %}<p class="muted">Chưa có heartbeat.</p>{% endif %}
 </section>
@@ -94,6 +103,11 @@
   </form>
 </section>
 {% endif %}
+
+<section class="card">
+  <h2>Cảnh báo CPU <a class="small" href="/alerts">xem tất cả</a></h2>
+  {{ cpu_alerts|safe }}
+</section>
 
 <section class="card">
   <h2>Lệnh gần đây <a class="small" href="/history?machine={{ status.id }}">xem tất cả</a></h2>

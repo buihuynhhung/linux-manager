@@ -1,0 +1,22 @@
+<div data-machine="{{ machine_id }}" data-src="/machines/{{ machine_id }}/cpu-alerts">
+{% if alerts.is_empty() %}
+<p class="muted">Chưa có cảnh báo nào.</p>
+{% else %}
+<table class="list compact">
+  <thead><tr><th>Bắt đầu</th><th>Loại</th><th>Tiến trình</th><th>CPU tb / đỉnh</th><th>Kéo dài</th><th>Trạng thái</th></tr></thead>
+  <tbody>
+  {% for a in alerts %}
+  <tr>
+    <td>{% if let Some(t) = a.started %}<time datetime="{{ t.iso }}">{{ t.text }}</time>{% endif %}</td>
+    <td>{{ a.kind }}</td>
+    <td>{% if a.process.is_empty() %}<span class="muted">—</span>{% else %}{{ a.process }}{% endif %}{% if let Some(u) = a.user %} <span class="muted small">· {{ u }}</span>{% endif %}{% if let Some(e) = a.exe %}<div class="muted small"><code>{{ e }}</code></div>{% endif %}{% if let Some(s) = a.suspicious %}<div><span class="badge err">Đáng ngờ: {{ s }}</span></div>{% endif %}</td>
+    <td>{{ a.avg }} / {{ a.peak }}</td>
+    <td>{{ a.duration }}</td>
+    <td>{% if a.open %}<span class="badge err">Đang diễn ra</span>{% else %}<span class="badge off">Đã hết</span>{% endif %}
+      {% if a.acked() %}<div class="muted small">{% if let Some(u) = a.acked_by %}{{ u }} đã xem{% else %}đã xem{% endif %}</div>{% else %}{% if is_admin %}<form method="post" action="/alerts/{{ a.id }}/ack" class="inline-action"><input type="hidden" name="next" value="machine"><button type="submit">Đã xem</button></form>{% endif %}{% endif %}</td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+</div>

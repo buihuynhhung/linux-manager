@@ -2640,3 +2640,221 @@ async fn auto_update_policies_need_confirmation_and_show_machines() {
         ]
     );
 }
+
+fn top(procs: &[(u32, &str, &str, f32)]) -> fm_proto::TopProcs {
+    fm_proto::TopProcs::new(
+        procs
+            .iter()
+            .map(|&(pid, name, exe, pct)| {
+                fm_proto::TopProc::new(
+                    pid,
+                    name.into(),
+                    Some(exe.into()),
+                    Some("hung".into()),
+                    CpuPct::new(pct).unwrap(),
+                )
+                .unwrap()
+            })
+            .collect(),
+    )
+    .unwrap()
+}
+
+/// Gửi heartbeat giả mỗi 30 giây từ `from` tới `to` qua bộ theo dõi CPU; trả
+/// lần `sync` cuối có mở hoặc đóng cảnh báo không.
+async fn cpu_feed(
+    web: &Web,
+    t: &mut fm_server::cpualert::Tracker,
+    id: i64,
+    (from, to): (i64, i64),
+    total: f32,
+    procs: &fm_proto::TopProcs,
+) -> bool {
+    let mut changed = false;
+    for at in (from..=to).step_by(30) {
+        let obs = t.observe(at, total, Some(procs));
+        changed = fm_server::cpualert::sync(&web.pool, id, &obs)
+            .await
+            .unwrap();
+    }
+    changed
+}
+
+#[tokio::test]
+async fn sustained_high_cpu_raises_an_alert_until_acknowledged() {
+    let web = start().await;
+    let (full, _) = first_login(&web).await;
+    let a = add_machine(&web, "ws-miner").await;
+    let b = add_machine(&web, "ws-dev").await;
+    sqlx::query!(r#"UPDATE machines SET tags = '["dev"]' WHERE id = ?"#, b)
+        .execute(&web.pool)
+        .await
+        .unwrap();
+    let t0 = unix_now() - 3600;
+
+    // a: tiến trình chạy từ thư mục ẩn trong /tmp, 97% suốt 10 phút.
+    let miner = top(&[(4242, "kswapd0", "/tmp/.x/kswapd0", 97.0)]);
+    let mut ta = fm_server::cpualert::Tracker::default();
+    assert!(!cpu_feed(&web, &mut ta, a, (t0, t0 + 570), 99.0, &miner).await);
+    assert!(cpu_feed(&web, &mut ta, a, (t0 + 600, t0 + 600), 99.0, &miner).await);
+    // Vẫn cao thêm 10 phút: không mở thêm (kể cả cảnh báo toàn máy).
+    cpu_feed(&web, &mut ta, a, (t0 + 630, t0 + 1200), 99.0, &miner).await;
+    let rows = sqlx::query!(
+        "SELECT kind, proc_name, suspicious, samples, ended_at FROM cpu_alerts WHERE machine_id = ?",
+        a
+    )
+    .fetch_all(&web.pool)
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].kind, "process");
+    assert_eq!(rows[0].proc_name.as_deref(), Some("kswapd0"));
+    assert!(rows[0].suspicious.is_some());
+    assert_eq!(rows[0].samples, 41);
+    assert!(rows[0].ended_at.is_none());
+
+    // b: make được phép trên máy tag dev: không cảnh báo dù 95% suốt 20 phút.
+    let r = post(
+        &web,
+        "/alerts/ignores",
+        Some(&full),
+        &[("name", " make "), ("target", "tag:dev")],
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER);
+    let build = top(&[(77, "make", "/usr/bin/make", 95.0)]);
+    let mut tb = fm_server::cpualert::Tracker::default();
+    assert!(!cpu_feed(&web, &mut tb, b, (t0, t0 + 1200), 98.0, &build).await);
+    let n = sqlx::query_scalar!("SELECT COUNT(*) FROM cpu_alerts WHERE machine_id = ?", b)
+        .fetch_one(&web.pool)
+        .await
+        .unwrap();
+    assert_eq!(n, 0);
+
+    // Danh sách máy: a cần chú ý, có huy hiệu CPU; b thì không.
+    let list = get(&web, "/?need=attention", Some(&full)).await;
+    assert!(has_row(&list.body, a) && !has_row(&list.body, b));
+    assert!(list.body.contains("CPU cao: kswapd0 97%"));
+    let page = get(&web, "/alerts", Some(&full)).await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert!(page.body.contains("kswapd0 (pid 4242)"));
+    assert!(page.body.contains("Đáng ngờ: chạy từ thư mục tạm"));
+    assert!(page.body.contains("Đang diễn ra"));
+    assert!(page.body.contains("<code>make</code>"));
+    let detail = get(&web, &format!("/machines/{a}"), Some(&full)).await;
+    assert!(detail.body.contains("Cảnh báo CPU"));
+    assert!(detail.body.contains("kswapd0 (pid 4242)"));
+
+    // Tiến trình bị diệt: 5 phút sau cảnh báo tự đóng.
+    let quiet = top(&[]);
+    assert!(!cpu_feed(&web, &mut ta, a, (t0 + 1230, t0 + 1470), 3.0, &quiet).await);
+    assert!(cpu_feed(&web, &mut ta, a, (t0 + 1500, t0 + 1500), 3.0, &quiet).await);
+    let alert = sqlx::query!(
+        r#"SELECT id AS "id!", ended_at FROM cpu_alerts WHERE machine_id = ?"#,
+        a
+    )
+    .fetch_one(&web.pool)
+    .await
+    .unwrap();
+    assert_eq!(alert.ended_at, Some(t0 + 1500));
+    // Đã hết nhưng chưa ai xem: vẫn cần chú ý.
+    let list = get(&web, "/?need=attention", Some(&full)).await;
+    assert!(has_row(&list.body, a));
+
+    // Viewer không bấm được Đã xem.
+    sqlx::query!("UPDATE users SET role = 'viewer'")
+        .execute(&web.pool)
+        .await
+        .unwrap();
+    let r = post(&web, &format!("/alerts/{}/ack", alert.id), Some(&full), &[]).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    sqlx::query!("UPDATE users SET role = 'admin'")
+        .execute(&web.pool)
+        .await
+        .unwrap();
+
+    let r = post(
+        &web,
+        &format!("/alerts/{}/ack", alert.id),
+        Some(&full),
+        &[("next", "machine")],
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER);
+    assert_eq!(r.location(), format!("/machines/{a}"));
+    let list = get(&web, "/?need=attention", Some(&full)).await;
+    assert!(!has_row(&list.body, a));
+    let audit: Vec<String> = sqlx::query_scalar!(
+        "SELECT action FROM audit_log WHERE action LIKE 'cpu_alert.%' ORDER BY id"
+    )
+    .fetch_all(&web.pool)
+    .await
+    .unwrap();
+    assert_eq!(audit, ["cpu_alert.ignore_add", "cpu_alert.ack"]);
+
+    // Thêm trùng thì bỏ qua; tên sai bị từ chối; xóa ghi audit.
+    post(
+        &web,
+        "/alerts/ignores",
+        Some(&full),
+        &[("name", "MAKE"), ("target", "tag:dev")],
+    )
+    .await;
+    let r = post(
+        &web,
+        "/alerts/ignores",
+        Some(&full),
+        &[("name", "/usr/bin/x"), ("target", "")],
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    let ids: Vec<i64> = sqlx::query_scalar!(r#"SELECT id AS "id!" FROM cpu_alert_ignores"#)
+        .fetch_all(&web.pool)
+        .await
+        .unwrap();
+    assert_eq!(ids.len(), 1);
+    let r = post(
+        &web,
+        &format!("/alerts/ignores/{}/delete", ids[0]),
+        Some(&full),
+        &[],
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER);
+    let last = sqlx::query_scalar!("SELECT action FROM audit_log ORDER BY id DESC LIMIT 1")
+        .fetch_one(&web.pool)
+        .await
+        .unwrap();
+    assert_eq!(last, "cpu_alert.ignore_delete");
+}
+
+#[tokio::test]
+async fn heartbeat_top_procs_are_shown_on_the_machine_page() {
+    let web = start().await;
+    let (full, _) = first_login(&web).await;
+    let a = add_machine(&web, "ws-a").await;
+    web.store.online(a, &hello("ws-a")).await.unwrap();
+    let mut hb = heartbeat_with(10, "10.8.0.5");
+    hb.top_procs = Some(top(&[
+        (99, "xmrig", "/opt/xmrig/xmrig", 88.0),
+        (12, "firefox", "/usr/lib/firefox/firefox", 6.0),
+    ]));
+    web.store.heartbeat(a, &hb).await.unwrap();
+    let detail = get(&web, &format!("/machines/{a}"), Some(&full)).await;
+    assert!(detail.body.contains("Tiến trình ngốn CPU"));
+    assert!(
+        detail
+            .body
+            .contains("xmrig <span class=\"muted small\">pid 99</span>")
+    );
+    assert!(detail.body.contains("đáng ngờ"));
+    assert!(detail.body.contains("firefox"));
+    // Một heartbeat không đủ để mở cảnh báo.
+    let n = sqlx::query_scalar!("SELECT COUNT(*) FROM cpu_alerts")
+        .fetch_one(&web.pool)
+        .await
+        .unwrap();
+    assert_eq!(n, 0);
+    let frag = get(&web, &format!("/machines/{a}/cpu-alerts"), Some(&full)).await;
+    assert!(frag.body.contains("Chưa có cảnh báo nào."));
+}

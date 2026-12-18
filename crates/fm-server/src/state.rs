@@ -9,6 +9,7 @@ use sqlx::SqlitePool;
 use tokio::sync::broadcast;
 
 use crate::commands::{self, Deliver};
+use crate::cpualert::Watch;
 use crate::idle::{ActivityLog, Sample, UserState};
 use crate::presence::StateStore;
 use crate::unix_now;
@@ -21,6 +22,8 @@ pub struct SqliteStore {
     events: broadcast::Sender<i64>,
     /// Heartbeat gần đây của máy online, để xét máy rảnh (tự cập nhật).
     activity: ActivityLog,
+    /// Theo dõi CPU cao kéo dài của máy online (cảnh báo CPU).
+    cpu_watch: Watch,
 }
 
 impl SqliteStore {
@@ -30,6 +33,7 @@ impl SqliteStore {
             pool,
             events,
             activity: ActivityLog::default(),
+            cpu_watch: Watch::default(),
         }
     }
 
@@ -85,6 +89,7 @@ impl StateStore for SqliteStore {
         .await?;
         // Phiên mới: đếm thời gian rảnh lại từ đầu.
         self.activity.reset(machine_id);
+        self.cpu_watch.reset(machine_id);
         self.notify(machine_id);
         Ok(())
     }
@@ -103,13 +108,19 @@ impl StateStore for SqliteStore {
             .as_ref()
             .map(serde_json::to_string)
             .transpose()?;
+        let top_procs = hb
+            .top_procs
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?;
 
         let mut tx = self.pool.begin().await?;
         sqlx::query!(
             "INSERT INTO machine_state
                  (machine_id, cpu_pct, mem_used, mem_total, disk_json, uptime,
-                  ips_json, logged_users_json, user_activity_json, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                  ips_json, logged_users_json, user_activity_json, top_procs_json,
+                  updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT (machine_id) DO UPDATE SET
                  cpu_pct = excluded.cpu_pct,
                  mem_used = excluded.mem_used,
@@ -119,6 +130,7 @@ impl StateStore for SqliteStore {
                  ips_json = excluded.ips_json,
                  logged_users_json = excluded.logged_users_json,
                  user_activity_json = excluded.user_activity_json,
+                 top_procs_json = excluded.top_procs_json,
                  updated_at = excluded.updated_at",
             machine_id,
             cpu,
@@ -129,6 +141,7 @@ impl StateStore for SqliteStore {
             ips,
             users,
             activity,
+            top_procs,
             now,
         )
         .execute(&mut *tx)
@@ -149,6 +162,15 @@ impl StateStore for SqliteStore {
                 user: UserState::from_heartbeat(hb),
             },
         );
+        let obs = self
+            .cpu_watch
+            .observe(machine_id, now, hb.cpu_pct.get(), hb.top_procs.as_ref());
+        // Lỗi ở phần cảnh báo không làm hỏng heartbeat (đã ghi xong ở trên).
+        match crate::cpualert::sync(&self.pool, machine_id, &obs).await {
+            Ok(true) => self.notify(machine_id),
+            Ok(false) => {}
+            Err(err) => tracing::error!(machine_id, error = %err, "CPU alert check failed"),
+        }
         Ok(())
     }
 
@@ -157,6 +179,7 @@ impl StateStore for SqliteStore {
             .execute(&self.pool)
             .await?;
         self.activity.reset(machine_id);
+        self.cpu_watch.reset(machine_id);
         self.notify(machine_id);
         Ok(())
     }
