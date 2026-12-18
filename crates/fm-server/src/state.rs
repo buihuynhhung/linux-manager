@@ -9,6 +9,7 @@ use sqlx::SqlitePool;
 use tokio::sync::broadcast;
 
 use crate::commands::{self, Deliver};
+use crate::idle::{ActivityLog, Sample, UserState};
 use crate::presence::StateStore;
 use crate::unix_now;
 
@@ -18,12 +19,23 @@ pub struct SqliteStore {
     /// `machine_id` của máy vừa đổi online/offline hoặc inventory; trang web
     /// nghe kênh này để cập nhật qua SSE. Heartbeat không phát sự kiện.
     events: broadcast::Sender<i64>,
+    /// Heartbeat gần đây của máy online, để xét máy rảnh (tự cập nhật).
+    activity: ActivityLog,
 }
 
 impl SqliteStore {
     pub fn new(pool: SqlitePool) -> Self {
         let (events, _) = broadcast::channel(256);
-        Self { pool, events }
+        Self {
+            pool,
+            events,
+            activity: ActivityLog::default(),
+        }
+    }
+
+    /// Heartbeat gần đây của các máy online.
+    pub fn activity(&self) -> &ActivityLog {
+        &self.activity
     }
 
     /// Nghe sự kiện thay đổi của máy.
@@ -71,6 +83,8 @@ impl StateStore for SqliteStore {
         )
         .execute(&self.pool)
         .await?;
+        // Phiên mới: đếm thời gian rảnh lại từ đầu.
+        self.activity.reset(machine_id);
         self.notify(machine_id);
         Ok(())
     }
@@ -84,13 +98,18 @@ impl StateStore for SqliteStore {
         let disks = serde_json::to_string(&hb.disks)?;
         let ips = serde_json::to_string(&hb.ips)?;
         let users = serde_json::to_string(&hb.logged_users)?;
+        let activity = hb
+            .user_activity
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?;
 
         let mut tx = self.pool.begin().await?;
         sqlx::query!(
             "INSERT INTO machine_state
                  (machine_id, cpu_pct, mem_used, mem_total, disk_json, uptime,
-                  ips_json, logged_users_json, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                  ips_json, logged_users_json, user_activity_json, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT (machine_id) DO UPDATE SET
                  cpu_pct = excluded.cpu_pct,
                  mem_used = excluded.mem_used,
@@ -99,6 +118,7 @@ impl StateStore for SqliteStore {
                  uptime = excluded.uptime,
                  ips_json = excluded.ips_json,
                  logged_users_json = excluded.logged_users_json,
+                 user_activity_json = excluded.user_activity_json,
                  updated_at = excluded.updated_at",
             machine_id,
             cpu,
@@ -108,6 +128,7 @@ impl StateStore for SqliteStore {
             uptime,
             ips,
             users,
+            activity,
             now,
         )
         .execute(&mut *tx)
@@ -120,6 +141,14 @@ impl StateStore for SqliteStore {
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
+        self.activity.record(
+            machine_id,
+            Sample {
+                at: now,
+                cpu_pct: hb.cpu_pct.get(),
+                user: UserState::from_heartbeat(hb),
+            },
+        );
         Ok(())
     }
 
@@ -127,6 +156,7 @@ impl StateStore for SqliteStore {
         sqlx::query!("UPDATE machines SET online = 0 WHERE id = ?", machine_id)
             .execute(&self.pool)
             .await?;
+        self.activity.reset(machine_id);
         self.notify(machine_id);
         Ok(())
     }
@@ -151,13 +181,14 @@ impl StateStore for SqliteStore {
         let updates = i64::try_from(inv.updates.len())?;
         let security = i64::try_from(inv.updates.iter().filter(|u| u.security).count())?;
         let reboot = inv.reboot_required;
+        let auto_upgrades = inv.auto_upgrades;
 
         let mut tx = self.pool.begin().await?;
         sqlx::query!(
             "INSERT INTO inventory
                  (machine_id, hash, hw_json, os_json, net_json, updates_count,
-                  security_updates, reboot_required, collected_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                  security_updates, reboot_required, auto_upgrades, collected_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT (machine_id) DO UPDATE SET
                  hash = excluded.hash,
                  hw_json = excluded.hw_json,
@@ -166,6 +197,7 @@ impl StateStore for SqliteStore {
                  updates_count = excluded.updates_count,
                  security_updates = excluded.security_updates,
                  reboot_required = excluded.reboot_required,
+                 auto_upgrades = excluded.auto_upgrades,
                  collected_at = excluded.collected_at",
             machine_id,
             hash,
@@ -175,6 +207,7 @@ impl StateStore for SqliteStore {
             updates,
             security,
             reboot,
+            auto_upgrades,
             now,
         )
         .execute(&mut *tx)

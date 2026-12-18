@@ -60,6 +60,11 @@ pub(super) fn describe(action: &str, params: Option<&str>) -> String {
     }
 }
 
+/// Nhãn tiếng Việt của trạng thái lệnh.
+pub(super) fn status_text(status: &str) -> String {
+    status_label(status).0
+}
+
 fn status_label(status: &str) -> (String, &'static str) {
     match CommandStatus::parse(status) {
         Some(CommandStatus::Pending) => ("Đang chờ".into(), "off"),

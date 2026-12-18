@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}Xác nhận chính sách · Fleet manager{% endblock %}
+{% block content %}
+<section class="card narrow wide">
+  <h1>Tạo chính sách “{{ p.name }}”?</h1>
+  <dl>
+    <dt>Lệnh</dt><dd>Cập nhật bản vá bảo mật, độ ưu tiên thấp</dd>
+    <dt>Máy</dt><dd>{{ target }}</dd>
+    <dt>Khi nào</dt><dd>{{ condition }}</dd>
+    <dt>Khung giờ</dt><dd>{{ window }}</dd>
+  </dl>
+  <p class="muted">{% if single %}Máy đã chọn{% else %}Mọi máy khớp, kể cả máy thêm vào sau này,{% endif %} sẽ tự cài bản vá bảo mật mỗi khi đủ điều kiện rảnh, nhân danh bạn. Một số bản vá (kernel) cần khởi động lại; chính sách không tự khởi động lại máy.</p>
+  {% if machines == 0 && !single %}<p class="muted">Hiện chưa có máy nào khớp; chính sách vẫn được tạo.</p>{% endif %}
+  <form method="post" action="/auto-update" class="confirm">
+    <input type="hidden" name="name" value="{{ p.name }}">
+    <input type="hidden" name="target" value="{{ target_value }}">
+    <input type="hidden" name="idle_min" value="{{ p.idle_min }}">
+    <input type="hidden" name="cpu_max" value="{{ p.cpu_max }}">
+    <input type="hidden" name="from" value="{{ from }}">
+    <input type="hidden" name="to" value="{{ to }}">
+    <input type="hidden" name="tz" value="{{ p.tz_offset_min }}">
+    <input type="hidden" name="confirm" value="1">
+    <button type="submit">Tạo chính sách</button>
+    <a href="/auto-update">Hủy</a>
+  </form>
+</section>
+{% endblock %}

@@ -1,0 +1,90 @@
+{% extends "base.html" %}
+{% block title %}Tự cập nhật · Fleet manager{% endblock %}
+{% block content %}
+<h1>Tự cập nhật bản vá bảo mật</h1>
+<p class="muted small">Mỗi phút, máy online trong phạm vi có bản vá bảo mật mà đang rảnh (không ai thao tác hoặc đã khóa màn hình, hoặc không ai đăng nhập, và CPU thấp suốt khoảng thời gian đã đặt) sẽ được tạo lệnh cập nhật bản vá bảo mật, chạy với độ ưu tiên CPU và đĩa thấp nhất. Lệnh hết hạn sau 15 phút. Máy đã có lệnh cập nhật trong 6 giờ qua thì chờ.</p>
+<div class="table-wrap">
+<table class="list">
+  <thead><tr><th>Tên</th><th>Máy</th><th>Điều kiện rảnh</th><th>Khung giờ</th><th>Người tạo</th><th>Trạng thái</th>{% if is_admin %}<th></th>{% endif %}</tr></thead>
+  <tbody>
+  {% for p in policies %}
+  <tr>
+    <td>{{ p.name }}</td>
+    <td>{{ p.target }}</td>
+    <td>{{ p.condition }}</td>
+    <td>{{ p.window }}</td>
+    <td>{{ p.user }}{% if p.orphaned %} <span class="badge warn" title="Chính sách chỉ chạy khi người tạo còn là admin">không còn là admin</span>{% endif %}</td>
+    <td>{% if p.enabled %}<span class="badge on">Đang bật</span>{% else %}<span class="badge off">Tắt</span>{% endif %}</td>
+    {% if is_admin %}<td class="actions">
+      <form method="post" action="/auto-update/{{ p.id }}/toggle" class="inline">
+        <input type="hidden" name="enabled" value="{% if p.enabled %}0{% else %}1{% endif %}">
+        <button type="submit">{% if p.enabled %}Tắt{% else %}Bật{% endif %}</button>
+      </form>
+      <form method="post" action="/auto-update/{{ p.id }}/delete" class="inline">
+        <button type="submit" class="danger">Xóa</button>
+      </form>
+    </td>{% endif %}
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% if policies.is_empty() %}<p class="muted">Chưa có chính sách nào.</p>{% endif %}
+
+{% if !machines.is_empty() %}
+<h2 class="section">Máy trong phạm vi</h2>
+{% if uu_count > 0 %}<p class="error">{{ uu_count }} máy đang bật unattended-upgrades của Ubuntu: các máy này vẫn tự cài bản vá hằng ngày theo timer <code>apt-daily-upgrade</code>, kể cả lúc có người đang dùng. Muốn chỉ cập nhật khi máy rảnh thì tắt nó trên máy (<code>sudo dpkg-reconfigure -plow unattended-upgrades</code>, chọn No).</p>{% endif %}
+<div class="table-wrap">
+<table class="list">
+  <thead><tr><th>Máy</th><th>Trạng thái</th><th>Bản vá bảo mật</th><th>Người dùng</th><th>Rảnh</th><th>Lần tự cập nhật gần nhất</th></tr></thead>
+  <tbody>
+  {% for m in machines %}
+  <tr>
+    <td><a href="/machines/{{ m.id }}">{{ m.hostname }}</a>{% if m.auto_upgrades %} <span class="badge warn" title="unattended-upgrades đang bật">unattended-upgrades</span>{% endif %}</td>
+    <td>{% if m.online %}<span class="badge on">Online</span>{% else %}<span class="badge off">Offline</span>{% endif %}</td>
+    <td>{% if m.security > 0 %}<span class="badge warn">{{ m.security }}</span>{% else %}<span class="muted">0</span>{% endif %}</td>
+    <td>{{ m.activity }}</td>
+    <td>{% if let Some(i) = m.idle %}{{ i }}{% else %}<span class="muted">—</span>{% endif %}</td>
+    <td>{% if let Some(t) = m.last_auto %}<time datetime="{{ t.iso }}">{{ t.text }}</time>{% if let Some(id) = m.last_cmd %} · <a href="/history/{{ id }}">{% if let Some(s) = m.last_status %}{{ s }}{% endif %}</a>{% endif %}{% else %}<span class="muted">chưa có</span>{% endif %}</td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% endif %}
+
+{% if is_admin %}
+<section class="card narrow-left">
+  <h2>Thêm chính sách</h2>
+  <form method="post" action="/auto-update" data-tz>
+    <input type="hidden" name="tz" value="">
+    <label>Tên
+      <input type="text" name="name" required maxlength="60" placeholder="Vá bảo mật khi máy rảnh">
+    </label>
+    <label>Máy
+      <select name="target">
+        <option value="">Tất cả máy</option>
+        {% if !tags.is_empty() %}<optgroup label="Theo tag">
+          {% for t in tags %}<option value="tag:{{ t }}">Tag {{ t }}</option>{% endfor %}
+        </optgroup>{% endif %}
+        {% if !choices.is_empty() %}<optgroup label="Một máy">
+          {% for m in choices %}<option value="machine:{{ m.id }}">{{ m.hostname }}</option>{% endfor %}
+        </optgroup>{% endif %}
+      </select>
+    </label>
+    <label>Không ai thao tác ít nhất (phút, 5–120)
+      <input type="number" name="idle_min" min="5" max="120" value="15" required>
+    </label>
+    <label>CPU dưới (%, 5–90) suốt khoảng đó
+      <input type="number" name="cpu_max" min="5" max="90" value="30" required>
+    </label>
+    <fieldset class="window">
+      <legend>Khung giờ cho phép <span class="muted small">(để trống là mọi lúc)</span></legend>
+      <label>Từ <input type="time" name="from"></label>
+      <label>Đến <input type="time" name="to"></label>
+    </fieldset>
+    <button type="submit">Tiếp tục…</button>
+  </form>
+</section>
+{% endif %}
+{% endblock %}

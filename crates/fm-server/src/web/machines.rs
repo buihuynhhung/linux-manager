@@ -620,7 +620,24 @@ pub struct LiveView {
     pub uptime: String,
     pub ips: Vec<String>,
     pub users: Vec<String>,
+    /// "Đang dùng máy", "Rảnh 20 phút"…; `None` khi agent cũ không báo.
+    pub activity: Option<String>,
     pub updated_at: Option<TimeView>,
+}
+
+/// Mô tả mức hoạt động của người dùng (cột `machine_state.user_activity_json`).
+pub(crate) fn activity_text(json: Option<&str>) -> Option<String> {
+    let a: fm_proto::UserActivity = serde_json::from_str(json?).ok()?;
+    Some(match a {
+        fm_proto::UserActivity::NoSession => "Không ai đăng nhập".into(),
+        fm_proto::UserActivity::Active => "Đang dùng máy".into(),
+        fm_proto::UserActivity::Idle { idle_s } if idle_s < 60 => {
+            "Vừa rời máy (khóa màn hình hoặc không thao tác)".into()
+        }
+        fm_proto::UserActivity::Idle { idle_s } => {
+            format!("Không thao tác {} phút", idle_s / 60)
+        }
+    })
 }
 
 #[derive(Debug, Clone)]
@@ -817,7 +834,7 @@ async fn load_detail(
 
     let live = sqlx::query!(
         "SELECT cpu_pct, mem_used, mem_total, disk_json, uptime, ips_json,
-                logged_users_json, updated_at
+                logged_users_json, user_activity_json, updated_at
          FROM machine_state WHERE machine_id = ?",
         id
     )
@@ -841,6 +858,7 @@ async fn load_detail(
             uptime: fmt_uptime(s.uptime),
             ips: ips.iter().map(ToString::to_string).collect(),
             users: parse_json(id, "logged_users_json", &s.logged_users_json).unwrap_or_default(),
+            activity: activity_text(s.user_activity_json.as_deref()),
             updated_at: time_view(s.updated_at),
         }
     });

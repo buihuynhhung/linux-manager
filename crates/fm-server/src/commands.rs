@@ -184,10 +184,22 @@ async fn insert(
     actor: Actor,
     now: i64,
 ) -> anyhow::Result<Uuid> {
+    insert_with_ttl(tx, machine_id, action, actor, now, default_ttl(action)).await
+}
+
+/// Như [`insert`] nhưng với hạn chót riêng (`ttl_s` giây kể từ `now`).
+pub(crate) async fn insert_with_ttl(
+    tx: &mut sqlx::SqliteConnection,
+    machine_id: i64,
+    action: &Action,
+    actor: Actor,
+    now: i64,
+    ttl_s: i64,
+) -> anyhow::Result<Uuid> {
     let cmd_id = random_uuid()?;
     let id = cmd_id.to_string();
     let (name, params) = split_action(action)?;
-    let expires_at = now + default_ttl(action);
+    let expires_at = now + ttl_s;
     let created_by = match actor {
         Actor::User(id) => Some(id),
         Actor::System => None,
