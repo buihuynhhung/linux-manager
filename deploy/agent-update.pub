@@ -6,3 +6,4 @@
 # Tạo khóa (một lần, trên máy an toàn; khóa riêng không đưa vào repo):
 #   cargo xtask update-keygen --key ~/fm-secrets/fm-update.key
 # Lệnh ghi khóa công khai vào file này; commit file rồi build lại agent.
+881ed6d9142e6344c19e3923cb06b3dc4ca0c9f1bf20af25fbfa8a87826cd8e5
