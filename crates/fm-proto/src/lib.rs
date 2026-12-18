@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 pub use agent::{
     AgentMessage, CmdAck, CmdResult, DiskUsage, Hardware, Heartbeat, Hello, Inventory,
     InventoryHash, NetIface, OsInfo, Package, PackageSource, PendingUpdate, ResultStatus,
+    UserActivity,
 };
 pub use bounded::{CpuPct, DelayMin, HeartbeatInterval, LogText, NotifyMessage};
 pub use enroll::{EnrollRequest, EnrollResponse, EnrollToken, Fingerprint, Hostname, TokenSecret};

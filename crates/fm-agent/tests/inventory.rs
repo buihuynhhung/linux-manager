@@ -13,6 +13,7 @@ use std::time::Duration;
 use fm_agent::inventory::sources::{Files, NetworkSource, RootFs, SnapSource, UpdateSource};
 use fm_agent::inventory::{
     Collect, Collector, INVENTORY_PERIOD, RETRY_AFTER_ERROR, build, parse, spawn_collector,
+    with_auto_upgrades,
 };
 use fm_proto::{Hardware, Inventory, NetIface, OsInfo, Package, PackageSource};
 
@@ -241,39 +242,53 @@ async fn hash_is_stable_and_order_independent() {
     packages.reverse();
     let mut network = a.network.clone();
     network.reverse();
-    let c = build(
-        a.hardware.clone(),
-        a.os.clone(),
-        network,
-        packages,
-        a.updates.clone(),
-        a.reboot_required,
+    let c = with_auto_upgrades(
+        build(
+            a.hardware.clone(),
+            a.os.clone(),
+            network,
+            packages,
+            a.updates.clone(),
+            a.reboot_required,
+        ),
+        a.auto_upgrades,
     );
     assert_eq!(c.hash, a.hash);
 
     // Một gói đổi phiên bản: hash đổi.
     let mut packages = a.packages.clone();
     packages[0].version.push_str("+1");
-    let d = build(
-        a.hardware.clone(),
-        a.os.clone(),
-        a.network.clone(),
-        packages,
-        a.updates.clone(),
-        a.reboot_required,
+    let d = with_auto_upgrades(
+        build(
+            a.hardware.clone(),
+            a.os.clone(),
+            a.network.clone(),
+            packages,
+            a.updates.clone(),
+            a.reboot_required,
+        ),
+        a.auto_upgrades,
     );
     assert_ne!(d.hash, a.hash);
 
     // Cờ cần khởi động lại đổi: hash đổi.
-    let e = build(
-        a.hardware.clone(),
-        a.os.clone(),
-        a.network.clone(),
-        a.packages.clone(),
-        a.updates.clone(),
-        !a.reboot_required,
+    let e = with_auto_upgrades(
+        build(
+            a.hardware.clone(),
+            a.os.clone(),
+            a.network.clone(),
+            a.packages.clone(),
+            a.updates.clone(),
+            !a.reboot_required,
+        ),
+        a.auto_upgrades,
     );
     assert_ne!(e.hash, a.hash);
+
+    // Bật unattended-upgrades: hash đổi.
+    assert_eq!(a.auto_upgrades, Some(false));
+    let f = with_auto_upgrades(a.clone(), Some(true));
+    assert_ne!(f.hash, a.hash);
 }
 
 /// Bản giả đếm số lần thu thập; nội dung (và hash) theo `version`.

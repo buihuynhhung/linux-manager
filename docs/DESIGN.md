@@ -57,7 +57,7 @@ Agent là một binary Rust duy nhất, chạy dưới dạng service systemd v�
 Agent làm năm việc:
 
 1. **Giữ kết nối**: một WebSocket qua TLS tới server. Mất kết nối, ví dụ khi máy rớt VPN, thì agent thử lại sau 1, 2, 4… giây, tối đa 60 giây. Server không tự gửi gì định kỳ, nên mỗi heartbeat agent gửi kèm một WebSocket ping (server tự đáp pong); quá 3 chu kỳ heartbeat không nhận được khung nào thì agent coi kết nối đã chết (VPN rớt im lặng) và nối lại ngay, không chờ TCP báo lỗi.
-2. **Heartbeat**: mỗi 30 giây gửi tải CPU, RAM, dung lượng đĩa, uptime, IP và tên người đang đăng nhập. Đĩa báo mỗi thiết bị một lần, lấy điểm mount ngắn nhất (bỏ bind mount như `/var/snap/...` trùng với `/`).
+2. **Heartbeat**: mỗi 30 giây gửi tải CPU, RAM, dung lượng đĩa, uptime, IP, tên người đang đăng nhập và người dùng có đang thao tác không (`user_activity`). Đĩa báo mỗi thiết bị một lần, lấy điểm mount ngắn nhất (bỏ bind mount như `/var/snap/...` trùng với `/`).
 3. **Thu thập inventory** khi khởi động và mỗi 6 giờ, hoặc khi server yêu cầu: phần cứng, hệ điều hành, gói deb và snap, bản cập nhật đang chờ, có cần khởi động lại không. Agent chỉ gửi khi dữ liệu thay đổi so với lần trước (so bằng hash).
 4. **Thực thi lệnh** nằm trong danh sách cố định: `refresh`, `update`, `reboot`, `shutdown`. Agent không chạy shell tùy ý.
 5. **Báo kết quả**: trả về trạng thái, mã thoát, và tối đa 64 KB log của mỗi lệnh.
@@ -74,8 +74,10 @@ Agent làm năm việc:
 | Bản cập nhật đang chờ | `apt list --upgradable` | tiến trình con với `LC_ALL=C`. Không chạy `apt-get update` (dựa vào timer `apt-daily` có sẵn của Ubuntu) để không tranh khóa apt; bản vá bảo mật là bản có nguồn đuôi `-security` |
 | Cần khởi động lại | `/var/run/reboot-required` | kiểm tra file tồn tại |
 | Người đang đăng nhập | `/var/run/utmp` | tự parse bản ghi `USER_PROCESS` (bố cục glibc 384 byte), không thêm crate |
+| Người dùng có thao tác không | systemd-logind | `loginctl list-sessions` rồi `loginctl show-session -p Id,Class,State,IdleHint,IdleSinceHint,LockedHint` (tiến trình con, tham số cố định, mã phiên chỉ nhận chữ và số) mỗi 30 giây trong task riêng. Chỉ tính phiên lớp `user` chưa `closing`. Phiên rảnh khi `IdleHint=yes` (GNOME đặt sau thời gian "Blank screen"; tty/ssh do logind tính theo lần gõ cuối) hoặc màn hình khóa (`LockedHint=yes`, tính từ lúc agent thấy khóa lần đầu). Không có phiên: `no_session`; có phiên không rảnh: `active`; mọi phiên rảnh: `idle` với số giây của phiên rảnh ngắn nhất. Không đọc được logind thì bỏ trường |
+| unattended-upgrades có bật không | `/var/lib/dpkg/status`, `/etc/apt/apt.conf.d/10periodic`, `20auto-upgrades` | gói `unattended-upgrades` đã cài và giá trị cuối của `APT::Periodic::Unattended-Upgrade` khác `"0"`; gửi trong inventory (`auto_upgrades`) |
 
-Mỗi nguồn nằm sau một trait (`Files`, `NetworkSource`, `SnapSource`, `UpdateSource`) để test bằng file mẫu trong `crates/fm-agent/tests/fixtures`. Thu thập lỗi (ví dụ `apt list` thất bại) thì giữ bản cũ và thử lại sau 10 phút thay vì 6 giờ.
+Mỗi nguồn nằm sau một trait (`Files`, `NetworkSource`, `SnapSource`, `UpdateSource`, `SessionSource`) để test bằng file mẫu trong `crates/fm-agent/tests/fixtures`. Thu thập lỗi (ví dụ `apt list` thất bại) thì giữ bản cũ và thử lại sau 10 phút thay vì 6 giờ.
 
 Các crate chính: `tokio` (async runtime), `tokio-tungstenite` + `rustls` (WebSocket qua TLS), `serde` + `serde_json` (đóng gói tin nhắn), `sysinfo`, `tracing` (ghi log ra journald).
 
@@ -134,6 +136,14 @@ Chi tiết thao tác vận hành (bước 3.1):
 - **Tìm máy theo phần mềm** (`/software?q=<tên>`, thêm `exact=1` để chỉ lấy đúng tên): tên được bỏ khoảng trắng và đổi chữ thường, so tiền tố bằng khoảng `name >= q AND name < q || U+10FFFF` (đúng tên: `< q || NUL`) để dùng index `packages(name)`; không dùng `LIKE '%…%'` vì không dùng được index. Hiện tối đa 500 dòng (gói, phiên bản, nguồn, máy, trạng thái) và số máy khớp.
 - **Xuất CSV** (bước C): `/machines.csv` (cùng tham số lọc và `sort` với danh sách máy; tên máy, trạng thái, liên lạc lần cuối UTC, IP, hệ điều hành, số bản cập nhật, bản vá bảo mật, cần khởi động lại, đĩa đầy nhất, agent cũ, offline lâu, tag) và `/software.csv?q=…&exact=1` (mọi dòng khớp, tối đa 200 000). Cần đăng nhập (cả `viewer`). UTF-8 có BOM, CRLF; ô bắt đầu bằng `=`, `+`, `-`, `@`, tab, CR được thêm `'` để bảng tính không chạy như công thức. Không thêm crate.
 
+Tự cập nhật bản vá bảo mật khi máy rảnh (`/auto-update`):
+
+- Mỗi chính sách gồm tên (tối đa 60 ký tự), phạm vi như lịch bảo trì (mọi máy, một tag hoặc một máy; form gửi `target` rỗng, `tag:<tag>` hoặc `machine:<id>`), thời gian rảnh `idle_min` (5–120 phút, mặc định 15), ngưỡng CPU `cpu_max` (5–90%, mặc định 30) và khung giờ cho phép tùy chọn (`from`/`to` dạng `HH:MM`, để trống cả hai là mọi lúc, `from > to` là qua nửa đêm, theo múi giờ trình duyệt lúc tạo). Lệnh luôn là `update` mode `security` với `low_priority: true`; chính sách không bao giờ restart hay shutdown.
+- **Máy rảnh** khi: heartbeat cuối cách dưới 90 giây; người dùng không thao tác (hoặc khóa màn hình) ít nhất `idle_min` phút, hoặc không ai đăng nhập; và mọi heartbeat trong `idle_min` phút vừa qua có CPU dưới `cpu_max`, với điều kiện đã có heartbeat từ trước đầu khoảng đó trong phiên kết nối hiện tại. Agent cũ không gửi `user_activity` thì chỉ rảnh khi `logged_users` rỗng. Server giữ heartbeat của máy online trong RAM (`idle::ActivityLog`, tối đa 125 phút mỗi máy), xóa khi máy online lại hoặc offline, nên server khởi động lại hay máy nối lại thì đếm lại từ đầu.
+- Server xét mỗi 60 giây: với từng chính sách đang bật (người tạo còn là `admin`, đang trong khung giờ), các máy online, chưa thu hồi, trong phạm vi, có `security_updates > 0` và không có lệnh `update` nào đang `pending`/`sent`/`running` hay tạo trong 6 giờ qua (kể cả lệnh bấm tay; tránh lặp lại lệnh lỗi). Máy rảnh thì tạo lệnh nhân danh người tạo chính sách, hạn chót 15 phút (máy rảnh lúc này chưa chắc còn rảnh sau đó), cùng `command.create` và `autoupdate.run` (hệ thống; chính sách, `cmd_id`, ngưỡng) trong một transaction. Mỗi máy tối đa một lệnh mỗi lượt dù khớp nhiều chính sách.
+- Trang `/auto-update`: ai đăng nhập cũng xem được danh sách chính sách (phạm vi, điều kiện, khung giờ, người tạo, cảnh báo khi người tạo không còn là admin, bật/tắt) và bảng máy trong phạm vi của chính sách đang bật (online, số bản vá bảo mật, mức hoạt động của người dùng, số phút đã rảnh theo ngưỡng CPU, lần tự cập nhật gần nhất và trạng thái), kèm cảnh báo máy đang bật `unattended-upgrades` (vẫn tự cài theo timer `apt-daily-upgrade`, kể cả khi người dùng đang làm việc). Chỉ `admin` tạo (luôn qua trang xác nhận, chỉ tạo khi POST lại với `confirm=1`, form kiểm tra lại ở cả hai bước), bật/tắt (POST `/auto-update/{id}/toggle`) và xóa (POST `/auto-update/{id}/delete`); `viewer` gửi thẳng POST nhận 403. Trang chi tiết máy hiện thêm dòng **Hoạt động** ("Đang dùng máy", "Không thao tác 20 phút", "Không ai đăng nhập").
+- Audit: `autoupdate.create` (toàn bộ tham số), `autoupdate.toggle`, `autoupdate.delete`, `autoupdate.run`.
+
 Lịch bảo trì (`/schedules`):
 
 - Mỗi lịch gồm tên (tối đa 60 ký tự), một lệnh trong 4 action cố định với tham số như khi bấm tay (kiểm tra bằng cùng một hàm), phạm vi (mọi máy chưa thu hồi, các máy có một tag khớp đúng bằng `json_each`, hoặc đúng một máy; form gửi `target` là rỗng, `tag:<tag>` hoặc `machine:<id>`, máy phải chưa thu hồi ở cả hai bước; máy bị thu hồi sau đó thì lần chạy không tạo lệnh), các ngày trong tuần và giờ chạy `HH:MM`. Giờ chạy tính theo múi giờ trình duyệt lúc tạo lịch (phút lệch UTC, -720…840, lưu cùng lịch) vì container chạy UTC; Việt Nam không đổi giờ mùa hè nên đủ dùng.
@@ -161,8 +171,8 @@ Agent và server nói chuyện qua một WebSocket duy nhất, chạy trên mTLS
 | Chiều | `type` | Nội dung chính | Khi nào gửi |
 | --- | --- | --- | --- |
 | Agent → Server | `hello` | phiên bản agent, hostname, hash của inventory gần nhất | Ngay sau khi kết nối |
-| Agent → Server | `heartbeat` | CPU, RAM, đĩa, uptime, IP, người đang đăng nhập | Mỗi 30 giây |
-| Agent → Server | `inventory` | phần cứng, hệ điều hành, gói, bản cập nhật, cần khởi động lại | Khi hash thay đổi hoặc server yêu cầu |
+| Agent → Server | `heartbeat` | CPU, RAM, đĩa, uptime, IP, người đang đăng nhập, `user_activity` (tùy chọn) | Mỗi 30 giây |
+| Agent → Server | `inventory` | phần cứng, hệ điều hành, gói, bản cập nhật, cần khởi động lại, `auto_upgrades` (tùy chọn) | Khi hash thay đổi hoặc server yêu cầu |
 | Agent → Server | `cmd_ack` | `cmd_id`, đã nhận | Ngay khi nhận lệnh |
 | Agent → Server | `cmd_result` | `cmd_id`, trạng thái, mã thoát, log (tối đa 64 KB) | Khi lệnh chạy xong |
 | Server → Agent | `welcome` | thời gian server, chu kỳ heartbeat, `want_inventory` (server cần inventory mới), `agent_update` (phiên bản và SHA-256 của gói agent đã ký, nếu có) | Đáp lại `hello` |
@@ -175,24 +185,26 @@ Các quy tắc:
   - Nhận lại `cmd_id` đã có kết quả: không chạy, gửi lại `cmd_result` với trạng thái đã ghi (kết quả cũ có thể đã mất cùng kết nối). Đang chạy: bỏ qua. Chỉ có `start` mà agent không còn chạy nó (agent bị tắt giữa chừng): không chạy lại, báo `failed`.
   - Không ghi được `done.log` thì không chạy, báo `failed`. File được viết gọn khi quá 10 000 dòng, giữ 5 000 lệnh gần nhất.
 - **Hạn chót**: lệnh quá hạn thì bị bỏ, không chạy. Mặc định: `reboot` và `shutdown` hết hạn sau 15 phút, `update` sau 24 giờ, `refresh` sau 15 phút. Agent nhận lệnh đã quá hạn thì ghi `expired` vào `done.log` và trả `cmd_result` trạng thái `expired`.
-- **Tham số của `action`**: `update` có `mode` = `security` hoặc `all`. `reboot` và `shutdown` có `delay_min` (0–30) và `message` để báo cho người đang dùng máy. `message` tối đa 500 byte và không chứa ký tự điều khiển ngoài xuống dòng. Trên dây, `action` và `params` nằm cùng cấp với `cmd_id` và `expires_at` (Unix giây), ví dụ `{"type":"command","v":1,"cmd_id":"…","expires_at":1765790000,"action":"reboot","params":{"delay_min":5,"message":"…"}}`; `refresh` không có `params`.
+- **Tham số của `action`**: `update` có `mode` = `security` hoặc `all`, và `low_priority` (tùy chọn, mặc định `false`, chỉ gửi khi `true`): agent chạy mọi bước apt/dpkg qua `/usr/bin/nice -n 19 /usr/bin/ionice -c 3 --` (tiến trình con kế thừa), dùng cho lệnh tự cập nhật khi máy rảnh. `reboot` và `shutdown` có `delay_min` (0–30) và `message` để báo cho người đang dùng máy. `message` tối đa 500 byte và không chứa ký tự điều khiển ngoài xuống dòng. Trên dây, `action` và `params` nằm cùng cấp với `cmd_id` và `expires_at` (Unix giây), ví dụ `{"type":"command","v":1,"cmd_id":"…","expires_at":1765790000,"action":"reboot","params":{"delay_min":5,"message":"…"}}`; `refresh` không có `params`.
+- **Trường tùy chọn thêm sau** (không đổi `v`): `heartbeat.user_activity` là `{"state":"no_session"}`, `{"state":"active"}` hoặc `{"state":"idle","idle_s":<giây>}`; `inventory.auto_upgrades` là bool. Thiếu thì coi như không biết; bên cũ bỏ qua trường lạ. `auto_upgrades` chỉ vào hash inventory khi có, nên hash của agent cũ không đổi.
 - **Phạm vi các trường khác**: `heartbeat_interval_s` trong `welcome` nằm trong 5–300 giây; `cpu_pct` trong `heartbeat` là số hữu hạn 0–100; `log` trong `cmd_result` tối đa 64 KiB (agent giữ phần cuối nếu dài hơn). Giá trị sai bị từ chối ngay khi deserialize (`fm-proto`).
 - **Hai chiều tách biệt**: tin nhắn Agent → Server và Server → Agent là hai kiểu riêng, nên một bên không nhận nhầm tin nhắn của chiều kia.
 - **Lệch phiên bản**: server chấp nhận agent cũ hơn tối đa một phiên bản giao thức, và hiển thị cảnh báo trên giao diện.
 
 ## Lược đồ dữ liệu SQLite
 
-Toàn bộ dữ liệu nằm trong một file `fm.db` có 11 bảng, chạy ở chế độ WAL để đọc và ghi cùng lúc mà không khóa nhau. Heartbeat chỉ cập nhật trạng thái mới nhất, không lưu lịch sử, nên với 50 máy file cũng chỉ vài chục MB.
+Toàn bộ dữ liệu nằm trong một file `fm.db` có 12 bảng, chạy ở chế độ WAL để đọc và ghi cùng lúc mà không khóa nhau. Heartbeat chỉ cập nhật trạng thái mới nhất, không lưu lịch sử, nên với 50 máy file cũng chỉ vài chục MB.
 
 | Bảng | Cột chính | Ghi chú |
 | --- | --- | --- |
 | `machines` | `id`, `hostname`, `cert_fingerprint`, `tags`, `enrolled_at`, `last_seen`, `online`, `agent_version` | Mỗi máy một dòng |
-| `machine_state` | `machine_id`, `cpu_pct`, `mem_used`, `mem_total`, `disk_json`, `uptime`, `ips_json`, `logged_users_json`, `updated_at` | Ghi đè sau mỗi heartbeat; `ips_json` và `logged_users_json` là mảng JSON vì một máy có nhiều IP và nhiều người đăng nhập |
-| `inventory` | `machine_id`, `hash`, `hw_json`, `os_json`, `net_json`, `updates_count`, `security_updates`, `reboot_required`, `collected_at` | Ghi đè khi hash thay đổi; `net_json` là mảng card mạng (tên, MAC, IP); `collected_at` là lúc server nhận |
+| `machine_state` | `machine_id`, `cpu_pct`, `mem_used`, `mem_total`, `disk_json`, `uptime`, `ips_json`, `logged_users_json`, `user_activity_json`, `updated_at` | Ghi đè sau mỗi heartbeat; `ips_json` và `logged_users_json` là mảng JSON vì một máy có nhiều IP và nhiều người đăng nhập; `user_activity_json` NULL khi agent cũ |
+| `inventory` | `machine_id`, `hash`, `hw_json`, `os_json`, `net_json`, `updates_count`, `security_updates`, `reboot_required`, `auto_upgrades`, `collected_at` | Ghi đè khi hash thay đổi; `net_json` là mảng card mạng (tên, MAC, IP); `collected_at` là lúc server nhận |
 | `packages` | `machine_id`, `name`, `version`, `source` (deb/snap) | Thay cả bộ khi inventory đổi; có index theo `name` để tìm máy nào cài gì |
 | `pending_updates` | `machine_id`, `name`, `version`, `security` | Bản cập nhật đang chờ (bước B); thay cả bộ cùng transaction với `packages` |
 | `commands` | `id`, `machine_id`, `action`, `params_json`, `status`, `created_by`, `created_at`, `expires_at`, `finished_at`, `exit_code`, `log` | `id` là `cmd_id` (UUID dạng chuỗi). `status`: pending (đã ghi, chưa gửi) → sent (đã ghi xuống WebSocket) → running (agent gửi `cmd_ack`) → done / failed / expired; admin hủy lệnh còn pending thì thành cancelled. `params_json` NULL với `refresh`; `created_by` NULL khi lệnh do hệ thống tạo |
 | `schedules` | `id`, `name`, `action`, `params_json`, `tag`, `machine_id`, `weekdays`, `time_min`, `tz_offset_min`, `enabled`, `created_by`, `created_at`, `last_run_at` | Lịch bảo trì. Phạm vi: `machine_id` (một máy) hoặc `tag`, không bao giờ cả hai; cả hai NULL là mọi máy; `weekdays` là bitmask, bit 0 = thứ Hai; `time_min` là phút từ 00:00 theo múi giờ `tz_offset_min`; `last_run_at` là giờ dự kiến của lần chạy gần nhất |
+| `auto_update_policies` | `id`, `name`, `tag`, `machine_id`, `idle_min`, `cpu_max`, `window_start_min`, `window_end_min`, `tz_offset_min`, `enabled`, `created_by`, `created_at` | Tự cập nhật khi máy rảnh. Phạm vi như `schedules`; khung giờ là phút từ 00:00 theo `tz_offset_min`, cả hai NULL là mọi lúc |
 | `users` | `id`, `username`, `password_hash`, `totp_secret`, `totp_last_step`, `role`, `created_at` | `role`: admin hoặc viewer. `username` không phân biệt hoa thường. `totp_secret` NULL nghĩa là chưa thiết lập: lần đăng nhập tới buộc đổi mật khẩu và quét mã. `totp_last_step` là bước 30 giây của mã đã dùng gần nhất, để mỗi mã chỉ dùng một lần |
 | `sessions` | `token_hash`, `user_id`, `stage`, `setup_secret`, `failed_attempts`, `created_at`, `expires_at` | Chỉ lưu SHA-256 của token trong cookie. `stage`: `totp` (đã qua mật khẩu, chờ mã), `setup` (chờ thiết lập lần đầu), `full` (đã đăng nhập). Session chờ hết hạn sau 10 phút, session đầy đủ sau 8 giờ |
 | `audit_log` | `id`, `ts`, `user_id`, `action`, `target`, `detail` | Chỉ thêm, không sửa, không xóa (trigger chặn `UPDATE`/`DELETE`); `user_id` NULL khi thao tác đến từ CLI trên server hoặc từ hệ thống |
@@ -358,7 +370,8 @@ Chia làm 3 giai đoạn, ước tính khoảng 7 tuần cho một người quen
 | `apt` treo hoặc lỗi giữa chừng | Máy ở trạng thái gói dở dang | Chờ khóa dpkg, đặt timeout, chạy `dpkg --configure -a` khi lần trước bị ngắt, gửi log về |
 | Restart khi người dùng đang làm việc | Mất dữ liệu chưa lưu | Báo trước, thời gian chờ tùy chọn, xác nhận hai lần |
 | Máy ở xa ít khi nối VPN | Lệnh hết hạn, inventory cũ | Hiển thị rõ "lần cuối liên lạc"; đặt hạn chót dài hơn cho `update` |
-| Xung đột với `unattended-upgrades` | Hai tiến trình tranh khóa apt | Chờ khóa; cân nhắc tắt auto-upgrade khi đã quản lý tập trung |
+| Xung đột với `unattended-upgrades` | Hai tiến trình tranh khóa apt; máy tự cài bản vá cả khi người dùng đang làm việc | Chờ khóa; inventory báo máy nào đang bật và trang Tự cập nhật cảnh báo; tắt auto-upgrade khi đã quản lý tập trung |
+| Tự cập nhật lúc người dùng quay lại | Máy chậm trong lúc cài | Chỉ chạy khi rảnh đủ lâu và CPU thấp, apt chạy `nice`/`ionice` mức thấp nhất, hạn chót 15 phút |
 
 Câu hỏi mở:
 

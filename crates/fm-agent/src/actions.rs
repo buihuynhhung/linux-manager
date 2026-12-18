@@ -35,6 +35,8 @@ pub struct Outcome {
 struct Steps {
     log: String,
     failed: Option<Option<i32>>,
+    /// Mọi bước chạy ưu tiên thấp.
+    low_priority: bool,
 }
 
 impl Steps {
@@ -54,6 +56,11 @@ impl Steps {
     }
 
     async fn run_inner<S: System>(&mut self, system: &S, run: Run, optional: bool) -> bool {
+        let run = if self.low_priority {
+            run.low_priority(true)
+        } else {
+            run
+        };
         let _ = writeln!(self.log, "$ {run}");
         match system.run(&run).await {
             Err(RunError::NotFound(prog)) if optional => {
@@ -128,9 +135,16 @@ async fn wait_dpkg_lock<S: System>(system: &S, steps: &mut Steps) -> bool {
 
 /// `update`: chờ khóa dpkg, sửa lần cài bị ngắt, `apt-get update`, rồi
 /// `dist-upgrade` (mode `all`, kèm `snap refresh`) hoặc `unattended-upgrade`
-/// (mode `security`, chỉ bản vá bảo mật). Thu lại inventory do bên gọi làm.
-pub async fn update<S: System>(system: &S, mode: UpdateMode) -> Outcome {
-    let mut steps = Steps::default();
+/// (mode `security`, chỉ bản vá bảo mật). `low_priority`: mọi bước chạy với
+/// CPU và đĩa ưu tiên thấp nhất. Thu lại inventory do bên gọi làm.
+pub async fn update<S: System>(system: &S, mode: UpdateMode, low_priority: bool) -> Outcome {
+    let mut steps = Steps {
+        low_priority,
+        ..Steps::default()
+    };
+    if low_priority {
+        steps.note("running with low CPU and disk priority");
+    }
     if !wait_dpkg_lock(system, &mut steps).await {
         steps.note("dpkg is still locked after 10 minutes; giving up");
         steps.failed = Some(None);

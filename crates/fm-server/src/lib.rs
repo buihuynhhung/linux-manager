@@ -3,12 +3,14 @@
 pub mod agent_package;
 pub mod audit;
 pub mod auth;
+pub mod autoupdate;
 pub mod commands;
 pub mod config;
 pub mod db;
 pub mod enroll;
 pub mod gateway;
 pub mod healthcheck;
+pub mod idle;
 pub mod pki;
 pub mod presence;
 pub mod revoke;

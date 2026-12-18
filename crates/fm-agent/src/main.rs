@@ -8,6 +8,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
+use fm_agent::activity::{self, Loginctl};
 use fm_agent::commands::{CommandGate, DONE_LOG, DoneLog};
 use fm_agent::config::{AgentConfig, CONFIG_FILE, DEFAULT_CONFIG_DIR};
 use fm_agent::connection::{AgentIdentity, Connector, run_forever};
@@ -112,7 +113,8 @@ async fn run_service(args: &[String]) -> anyhow::Result<()> {
         agent_version: env!("CARGO_PKG_VERSION").to_owned(),
         hostname: local_hostname()?,
     };
-    let mut metrics = SystemMetrics::new()?;
+    let (activity, _sampler) = activity::spawn_sampler(Loginctl);
+    let mut metrics = SystemMetrics::new()?.with_activity(activity);
     let done_log =
         DoneLog::open(Path::new(DONE_LOG)).with_context(|| format!("open {DONE_LOG}"))?;
     let (inventory, _collector) = spawn_collector(Collector::system());

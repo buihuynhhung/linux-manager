@@ -1,6 +1,7 @@
 //! Trang quản lý ở cổng 443: HTML render phía server (askama) + htmx, file
 //! tĩnh nhúng vào binary (rust-embed), cập nhật online/offline qua SSE.
 
+mod autoupdate;
 mod commands;
 mod csv;
 mod history;
@@ -141,6 +142,12 @@ pub fn router(state: WebState) -> Router {
         .route("/schedules", get(schedules::list).post(schedules::create))
         .route("/schedules/{id}/toggle", post(schedules::toggle))
         .route("/schedules/{id}/delete", post(schedules::delete))
+        .route(
+            "/auto-update",
+            get(autoupdate::list).post(autoupdate::create),
+        )
+        .route("/auto-update/{id}/toggle", post(autoupdate::toggle))
+        .route("/auto-update/{id}/delete", post(autoupdate::delete))
         .route("/users", get(users::list).post(users::create))
         .route("/users/{id}/role", post(users::set_role))
         .route("/users/{id}/reset", post(users::reset))

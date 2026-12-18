@@ -20,7 +20,7 @@ use fm_agent::system::HostSystem;
 use fm_agent::update::UpdateHandle;
 use fm_proto::{
     Action, CpuPct, DiskUsage, Hardware, Heartbeat, Hostname, Inventory, OsInfo, Package,
-    PackageSource, PendingUpdate, Uuid,
+    PackageSource, PendingUpdate, UserActivity, Uuid,
 };
 use fm_server::audit::Actor;
 use fm_server::commands;
@@ -44,6 +44,7 @@ impl Metrics for FakeMetrics {
             uptime_s: 3600,
             ips: vec!["10.8.0.12".parse().unwrap()],
             logged_users: vec!["hung".into()],
+            user_activity: Some(UserActivity::Idle { idle_s: 600 }),
         }
     }
 }
@@ -199,7 +200,8 @@ async fn agent_connects_sends_heartbeat_and_goes_offline_on_disconnect() {
 
     let row = sqlx::query!(
         "SELECT m.hostname, m.agent_version, m.last_seen,
-                s.cpu_pct, s.mem_used, s.mem_total, s.disk_json, s.ips_json, s.logged_users_json
+                s.cpu_pct, s.mem_used, s.mem_total, s.disk_json, s.ips_json, s.logged_users_json,
+                s.user_activity_json
          FROM machines m JOIN machine_state s ON s.machine_id = m.id
          WHERE m.id = ?",
         machine_id
@@ -215,6 +217,30 @@ async fn agent_connects_sends_heartbeat_and_goes_offline_on_disconnect() {
     assert_eq!(row.disk_json, r#"[{"mount":"/","total":100,"used":40}]"#);
     assert_eq!(row.ips_json, r#"["10.8.0.12"]"#);
     assert_eq!(row.logged_users_json, r#"["hung"]"#);
+    assert_eq!(
+        row.user_activity_json.as_deref(),
+        Some(r#"{"state":"idle","idle_s":600}"#)
+    );
+    // Heartbeat được ghi vào nhật ký hoạt động trong RAM (chưa đủ 15 phút).
+    let t = fm_server::idle::Thresholds {
+        idle_min: 5,
+        cpu_max: 30.0,
+    };
+    assert!(
+        !server
+            .state
+            .store
+            .activity()
+            .is_idle(machine_id, fm_server::unix_now(), t)
+    );
+    assert_eq!(
+        server
+            .state
+            .store
+            .activity()
+            .idle_for_min(machine_id, fm_server::unix_now(), 30.0),
+        Some(0)
+    );
 
     // Agent dừng (máy tắt, mất mạng có đóng TCP): server thấy ngay và offline.
     agent.abort();

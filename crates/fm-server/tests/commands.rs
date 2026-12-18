@@ -43,6 +43,7 @@ fn reboot() -> Action {
 fn update() -> Action {
     Action::Update(UpdateParams {
         mode: UpdateMode::Security,
+        low_priority: false,
     })
 }
 

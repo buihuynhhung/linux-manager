@@ -60,6 +60,11 @@ pub(super) fn describe(action: &str, params: Option<&str>) -> String {
     }
 }
 
+/// Nhãn tiếng Việt của trạng thái lệnh.
+pub(super) fn status_text(status: &str) -> String {
+    status_label(status).0
+}
+
 fn status_label(status: &str) -> (String, &'static str) {
     match CommandStatus::parse(status) {
         Some(CommandStatus::Pending) => ("Đang chờ".into(), "off"),
@@ -290,7 +295,10 @@ fn parse_form(f: &CommandForm) -> Result<Action, String> {
                 "all" => UpdateMode::All,
                 _ => return Err("Chọn kiểu cập nhật: bảo mật hoặc tất cả.".into()),
             };
-            Ok(Action::Update(UpdateParams { mode }))
+            Ok(Action::Update(UpdateParams {
+                mode,
+                low_priority: false,
+            }))
         }
         "reboot" => Ok(Action::Reboot(power()?)),
         "shutdown" => Ok(Action::Shutdown(power()?)),
@@ -630,7 +638,8 @@ mod tests {
         assert!(matches!(
             parse_form(&form("update", "security", "", "")),
             Ok(Action::Update(UpdateParams {
-                mode: UpdateMode::Security
+                mode: UpdateMode::Security,
+                low_priority: false,
             }))
         ));
         assert!(parse_form(&form("update", "", "", "")).is_err());

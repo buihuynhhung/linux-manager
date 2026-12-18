@@ -689,6 +689,7 @@ fn sample_inventory() -> Inventory {
             },
         ],
         reboot_required: true,
+        auto_upgrades: None,
     }
 }
 
@@ -731,6 +732,7 @@ async fn machine_list_and_detail_show_state_and_inventory() {
                 uptime_s: 2 * 86_400 + 3600,
                 ips: vec!["10.8.0.12".parse().unwrap()],
                 logged_users: vec!["hung".into()],
+                user_activity: None,
             },
         )
         .await
@@ -1953,6 +1955,7 @@ fn heartbeat_with(disk_used: u64, ip: &str) -> Heartbeat {
         uptime_s: 60,
         ips: vec![ip.parse().unwrap()],
         logged_users: vec![],
+        user_activity: None,
     }
 }
 
@@ -2208,6 +2211,7 @@ async fn history_and_audit_filter_and_paginate() {
         other,
         &fm_proto::Action::Update(fm_proto::UpdateParams {
             mode: fm_proto::UpdateMode::All,
+            low_priority: false,
         }),
         fm_server::audit::Actor::User(admin),
         now,
@@ -2480,6 +2484,157 @@ async fn schedules_need_confirmation_and_are_audited() {
             "schedule.create",
             "schedule.toggle",
             "schedule.delete"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn auto_update_policies_need_confirmation_and_show_machines() {
+    let web = start().await;
+    let (full, _) = first_login(&web).await;
+    let a = add_machine(&web, "ws-ketoan-01").await;
+    sqlx::query!(
+        r#"UPDATE machines SET tags = '["Kế toán"]' WHERE id = ?"#,
+        a
+    )
+    .execute(&web.pool)
+    .await
+    .unwrap();
+    sqlx::query!(
+        "INSERT INTO inventory (machine_id, hash, hw_json, os_json, net_json, updates_count,
+                                security_updates, reboot_required, auto_upgrades, collected_at)
+         VALUES (?, 'h', '{}', '{}', '[]', 4, 4, 0, 1, 0)",
+        a
+    )
+    .execute(&web.pool)
+    .await
+    .unwrap();
+    sqlx::query!(
+        r#"INSERT INTO machine_state (machine_id, cpu_pct, mem_used, mem_total, disk_json, uptime,
+                                     ips_json, logged_users_json, user_activity_json, updated_at)
+           VALUES (?, 3, 1, 2, '[]', 60, '[]', '["hung"]', '{"state":"idle","idle_s":1260}', 0)"#,
+        a
+    )
+    .execute(&web.pool)
+    .await
+    .unwrap();
+
+    let page = get(&web, "/auto-update", Some(&full)).await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert!(page.body.contains("Chưa có chính sách nào."));
+    assert!(page.body.contains(r#"<option value="tag:Kế toán">"#));
+
+    let fields = [
+        ("tz", "420"),
+        ("name", "Vá khi rảnh"),
+        ("target", "tag:Kế toán"),
+        ("idle_min", "20"),
+        ("cpu_max", "25"),
+        ("from", "18:00"),
+        ("to", "07:00"),
+    ];
+    let r = post(&web, "/auto-update", Some(&full), &fields).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert!(r.body.contains("Tạo chính sách “Vá khi rảnh”?"));
+    assert!(r.body.contains("Các máy có tag Kế toán (hiện có 1 máy)"));
+    assert!(r.body.contains("Không ai thao tác ≥ 20 phút, CPU "));
+    assert!(r.body.contains(" 25%"));
+    assert!(r.body.contains("18:00–07:00 (UTC+07:00)"));
+    let count = sqlx::query_scalar!("SELECT COUNT(*) FROM auto_update_policies")
+        .fetch_one(&web.pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 0);
+
+    let mut bad = fields.to_vec();
+    bad[3] = ("idle_min", "2");
+    bad.push(("confirm", "1"));
+    assert_eq!(
+        post(&web, "/auto-update", Some(&full), &bad).await.status,
+        StatusCode::BAD_REQUEST
+    );
+
+    let mut ok = fields.to_vec();
+    ok.push(("confirm", "1"));
+    let r = post(&web, "/auto-update", Some(&full), &ok).await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.body);
+    assert_eq!(r.location(), "/auto-update");
+    let p = sqlx::query!(
+        r#"SELECT id AS "id!", tag, idle_min, cpu_max, window_start_min, window_end_min,
+                  tz_offset_min, created_by FROM auto_update_policies"#
+    )
+    .fetch_one(&web.pool)
+    .await
+    .unwrap();
+    assert_eq!(p.tag.as_deref(), Some("Kế toán"));
+    assert_eq!((p.idle_min, p.cpu_max), (20, 25));
+    assert_eq!(
+        (p.window_start_min, p.window_end_min, p.tz_offset_min),
+        (Some(1080), Some(420), 420)
+    );
+    assert_eq!(p.created_by, admin_id(&web).await);
+
+    let page = get(&web, "/auto-update", Some(&full)).await;
+    assert!(page.body.contains("Vá khi rảnh"));
+    assert!(page.body.contains("Máy trong phạm vi"));
+    assert!(page.body.contains("ws-ketoan-01"));
+    assert!(page.body.contains("Không thao tác 21 phút"));
+    assert!(page.body.contains("1 máy đang bật unattended-upgrades"));
+
+    // Trang máy hiện mức hoạt động.
+    let detail = get(&web, &format!("/machines/{a}"), Some(&full)).await;
+    assert!(detail.body.contains("Không thao tác 21 phút"));
+
+    // Viewer chỉ xem.
+    sqlx::query!("UPDATE users SET role = 'viewer'")
+        .execute(&web.pool)
+        .await
+        .unwrap();
+    let page = get(&web, "/auto-update", Some(&full)).await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert!(!page.body.contains("Thêm chính sách"));
+    assert!(page.body.contains("không còn là admin"));
+    assert_eq!(
+        post(&web, "/auto-update", Some(&full), &ok).await.status,
+        StatusCode::FORBIDDEN
+    );
+    let toggle = format!("/auto-update/{}/toggle", p.id);
+    let del = format!("/auto-update/{}/delete", p.id);
+    assert_eq!(
+        post(&web, &toggle, Some(&full), &[("enabled", "0")])
+            .await
+            .status,
+        StatusCode::FORBIDDEN
+    );
+    sqlx::query!("UPDATE users SET role = 'admin'")
+        .execute(&web.pool)
+        .await
+        .unwrap();
+    let r = post(&web, &toggle, Some(&full), &[("enabled", "0")]).await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER);
+    let page = get(&web, "/auto-update", Some(&full)).await;
+    assert!(page.body.contains("Tắt</span>"));
+    assert!(!page.body.contains("Máy trong phạm vi"));
+    assert_eq!(
+        post(&web, &del, Some(&full), &[]).await.status,
+        StatusCode::SEE_OTHER
+    );
+    assert_eq!(
+        post(&web, &del, Some(&full), &[]).await.status,
+        StatusCode::NOT_FOUND
+    );
+    let audit: Vec<String> = sqlx::query_scalar!(
+        "SELECT action FROM audit_log WHERE action LIKE 'autoupdate.%' ORDER BY id"
+    )
+    .fetch_all(&web.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        audit,
+        [
+            "autoupdate.create",
+            "autoupdate.toggle",
+            "autoupdate.delete"
         ]
     );
 }

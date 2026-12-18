@@ -52,6 +52,7 @@
     <dt>RAM</dt><dd>{{ live.mem }}</dd>
     <dt>Uptime</dt><dd>{{ live.uptime }}</dd>
     <dt>Đăng nhập</dt><dd>{% if live.users.is_empty() %}<span class="muted">không ai</span>{% else %}{% for u in live.users %}{{ u }}{% if !loop.last %}, {% endif %}{% endfor %}{% endif %}</dd>
+    {% if let Some(a) = live.activity %}<dt>Hoạt động</dt><dd>{{ a }}</dd>{% endif %}
     <dt>IP</dt><dd>{% for ip in live.ips %}{{ ip }}{% if !loop.last %}, {% endif %}{% endfor %}</dd>
     {% for d in live.disks %}<dt>Đĩa {{ d.mount }}</dt><dd>{{ d.used }} / {{ d.total }} ({{ d.pct }}%)</dd>{% endfor %}
   </dl>

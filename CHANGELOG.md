@@ -7,6 +7,20 @@ notes from the matching section below.
 
 ## [Unreleased]
 
+### Added
+
+- **Security patches when a machine is idle** (`/auto-update`): policies for all
+  machines, one tag, or one machine. A machine is patched once nobody has used
+  it (no input or screen locked, read from systemd-logind) and its CPU has stayed
+  below a threshold for the chosen time (15 minutes and 30% by default),
+  optionally only inside a time window. Updates run under `nice`/`ionice` and
+  expire after 15 minutes. The page warns about machines that still run
+  Ubuntu's `unattended-upgrades` on its own timer.
+- The machine page shows whether someone is using the machine.
+
+Needs the new agent for the idle check; older agents are only treated as idle
+when nobody is logged in.
+
 ## [0.2.0] - 2026-12-18
 
 First published release. It includes everything built so far; 0.1.0 was only

@@ -49,6 +49,7 @@ Không hợp nếu bạn cần điều khiển màn hình từ xa, quản lý Wi
 ![Lịch bảo trì: vá bảo mật tối thứ Sáu, tắt máy kho cuối ngày](docs/screenshots/schedules.png)
 
 - **Lịch bảo trì** theo tuần: "vá bảo mật mọi máy 19:00 thứ Sáu", "tắt máy kho HCM 18:30 thứ Hai đến thứ Sáu".
+- **Vá khi máy rảnh**: chọn mọi máy, một tag hoặc một máy; bản vá bảo mật tự cài khi không ai thao tác (hoặc đã khóa màn hình) 15 phút và CPU thấp, chạy ở độ ưu tiên CPU và đĩa thấp nhất. Có thể giới hạn trong khung giờ, ví dụ buổi tối hoặc giờ nghỉ trưa.
 - Agent **tự cập nhật** khi có bản mới, chỉ nhận gói có chữ ký ed25519 hợp lệ. Khóa ký giữ ngoại tuyến, không nằm trên server.
 
 ### Kiểm soát và truy vết

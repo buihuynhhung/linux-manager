@@ -82,7 +82,7 @@ pub struct MachineChoice {
 }
 
 /// Mọi máy chưa thu hồi, theo tên.
-async fn machine_choices(state: &WebState) -> sqlx::Result<Vec<MachineChoice>> {
+pub(super) async fn machine_choices(state: &WebState) -> sqlx::Result<Vec<MachineChoice>> {
     Ok(sqlx::query!(
         r#"SELECT id AS "id!", hostname FROM machines
            WHERE cert_fingerprint IS NOT NULL

@@ -213,6 +213,7 @@ fn heartbeat() -> AgentMessage {
         uptime_s: 3,
         ips: vec![],
         logged_users: vec![],
+        user_activity: None,
     })
 }
 
@@ -469,6 +470,7 @@ fn inventory(seed: u8) -> Inventory {
         packages: vec![],
         updates: vec![],
         reboot_required: false,
+        auto_upgrades: None,
     }
 }
 

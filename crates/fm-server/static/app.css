@@ -136,5 +136,9 @@ details[open] > summary { margin-bottom: .75rem; }
 fieldset.days { border: 0; padding: 0; margin: 0 0 .8rem; display: flex; flex-wrap: wrap; gap: .3rem .9rem; }
 fieldset.days legend { padding: 0; margin-bottom: .3rem; }
 fieldset.days label.check { margin: 0; }
+fieldset.window { border: 0; padding: 0; margin: 0 0 .8rem; display: flex; flex-wrap: wrap; gap: .3rem .9rem; }
+fieldset.window legend { padding: 0; margin-bottom: .3rem; }
+fieldset.window label { flex: 1 1 8rem; margin: 0; }
+h2.section { margin-top: 1.75rem; }
 td.actions { white-space: nowrap; }
 td.actions form.inline { display: inline; }
