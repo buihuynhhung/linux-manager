@@ -1,5 +1,10 @@
 # fleet-manager
 
+[![CI](https://github.com/buihuynhhung/linux-manager/actions/workflows/ci.yml/badge.svg)](https://github.com/buihuynhhung/linux-manager/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/buihuynhhung/linux-manager)](https://github.com/buihuynhhung/linux-manager/releases/latest)
+[![Container image](https://img.shields.io/badge/ghcr.io-linux--manager-2496ED?logo=docker&logoColor=white)](https://github.com/buihuynhhung/linux-manager/pkgs/container/linux-manager)
+[![License: MIT](https://img.shields.io/github/license/buihuynhhung/linux-manager)](LICENSE)
+
 **English** · [Tiếng Việt](README.vi.md)
 
 **Manage your company's Ubuntu machines from one web page: see which ones are on, which ones are missing patches, then update, reboot or shut them down with one click.**
@@ -141,6 +146,8 @@ A tool that can send commands to every machine is an attractive target, so fleet
 
 Open ports 443 and 8443 only to the LAN and the VPN range, never to the internet. Back up the CA directory separately, encrypted and offline (see [OPERATIONS.md](docs/OPERATIONS.md#backup)).
 
+Found a vulnerability? Please report it privately, see [SECURITY.md](SECURITY.md).
+
 ## Tech stack
 
 Rust (edition 2024) · axum · tokio · rustls · sqlx + SQLite (WAL) · askama + htmx (no Node, no bundler) · Docker Compose · systemd.
@@ -155,7 +162,7 @@ Rust (edition 2024) · axum · tokio · rustls · sqlx + SQLite (WAL) · askama 
 
 ## Development
 
-Working conventions are in [CLAUDE.md](CLAUDE.md), the design in [docs/DESIGN.md](docs/DESIGN.md), and running it locally in [OPERATIONS.md](docs/OPERATIONS.md#chạy-thử-khi-phát-triển) (all in Vietnamese). Before each commit:
+Contributions are welcome: start with [CONTRIBUTING.md](CONTRIBUTING.md). Working conventions are in [CLAUDE.md](CLAUDE.md), the design in [docs/DESIGN.md](docs/DESIGN.md), and running it locally in [OPERATIONS.md](docs/OPERATIONS.md#chạy-thử-khi-phát-triển) (these three are in Vietnamese). Before each commit:
 
 ```bash
 cargo xtask dev-db        # sample DB for sqlx::query!, run once after cloning or adding a migration
