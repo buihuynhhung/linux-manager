@@ -77,9 +77,19 @@ impl System for FakeSystem {
         next.unwrap_or_else(|| ok(""))
     }
     fn dpkg_locked(&self) -> bool {
-        self.locked_checks
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
-            .is_ok()
+        // Vòng compare_exchange thay cho fetch_update (bị deprecate từ Rust 1.100,
+        // còn try_update chưa có ở các bản cũ hơn).
+        let mut n = self.locked_checks.load(Ordering::SeqCst);
+        while n > 0 {
+            match self
+                .locked_checks
+                .compare_exchange(n, n - 1, Ordering::SeqCst, Ordering::SeqCst)
+            {
+                Ok(_) => return true,
+                Err(current) => n = current,
+            }
+        }
+        false
     }
     fn dpkg_interrupted(&self) -> bool {
         self.interrupted
