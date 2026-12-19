@@ -14,7 +14,10 @@ use super::commands::error_page;
 use super::machines::{TimeView, all_tags, render, time_view};
 use super::session::AuthUser;
 use super::{WebState, internal_error};
-use crate::cpualert::{self, PROC_MIN, PROC_PCT, TOTAL_MIN, TOTAL_PCT};
+use crate::cpualert::{
+    self, ACTIVE_MAX_MIN, AWAY_MIN, Level, PROC_MIN, PROC_PCT, SUSPICIOUS_MIN, SUSPICIOUS_PCT,
+    TOTAL_MIN, TOTAL_PCT,
+};
 use crate::unix_now;
 
 const BACK: &str = "/alerts";
@@ -40,8 +43,10 @@ pub struct AlertView {
     pub hostname: String,
     /// "Tiến trình" hoặc "Toàn máy".
     pub kind: &'static str,
+    pub level: Level,
     /// "xmrig (pid 4242)", hoặc rỗng khi agent cũ không báo tiến trình.
     pub process: String,
+    pub proc_name: Option<String>,
     pub exe: Option<String>,
     pub user: Option<String>,
     pub suspicious: Option<String>,
@@ -59,6 +64,32 @@ impl AlertView {
     pub fn acked(&self) -> bool {
         self.acked_at.is_some()
     }
+
+    /// Cảnh báo chỉ ghi nhận thì không cần ai xem.
+    pub fn needs_ack(&self) -> bool {
+        self.level != Level::Info && !self.acked()
+    }
+
+    /// Có thể đưa tiến trình vào danh sách được phép (không đáng ngờ).
+    pub fn allowable(&self) -> bool {
+        self.level != Level::Suspicious && self.proc_name.is_some()
+    }
+
+    pub fn level_text(&self) -> &'static str {
+        match self.level {
+            Level::Info => "Ghi nhận",
+            Level::Warn => "Cần chú ý",
+            Level::Suspicious => "Đáng ngờ",
+        }
+    }
+
+    pub fn level_class(&self) -> &'static str {
+        match self.level {
+            Level::Info => "off",
+            Level::Warn => "warn",
+            Level::Suspicious => "err",
+        }
+    }
 }
 
 async fn query_alerts(
@@ -69,7 +100,7 @@ async fn query_alerts(
     let rows = sqlx::query!(
         r#"SELECT a.id AS "id!", a.machine_id, m.hostname, a.kind, a.pid, a.proc_name, a.exe,
                   a.proc_user, a.suspicious, a.started_at, a.last_hot_at, a.ended_at,
-                  a.cpu_sum, a.samples, a.cpu_peak, a.ack_at, u.username AS "ack_user?"
+                  a.cpu_sum, a.samples, a.cpu_peak, a.ack_at, a.level, u.username AS "ack_user?"
            FROM cpu_alerts a
            JOIN machines m ON m.id = a.machine_id
            LEFT JOIN users u ON u.id = a.ack_by
@@ -91,16 +122,18 @@ async fn query_alerts(
                 id: r.id,
                 machine_id: r.machine_id,
                 hostname: r.hostname,
+                level: Level::parse(&r.level),
                 kind: if r.kind == "total" {
                     "Toàn máy"
                 } else {
                     "Tiến trình"
                 },
-                process: match (r.proc_name, r.pid) {
+                process: match (&r.proc_name, r.pid) {
                     (Some(n), Some(pid)) => format!("{n} (pid {pid})"),
-                    (Some(n), None) => n,
+                    (Some(n), None) => n.clone(),
                     _ => String::new(),
                 },
+                proc_name: r.proc_name,
                 exe: r.exe,
                 user: r.proc_user,
                 suspicious: r.suspicious,
@@ -133,7 +166,7 @@ pub(crate) async fn attention_badges(state: &WebState) -> sqlx::Result<HashMap<i
         r#"SELECT machine_id, kind, proc_name, suspicious, started_at, last_hot_at, ended_at,
                   cpu_sum, samples
            FROM cpu_alerts
-           WHERE ended_at IS NULL OR ack_at IS NULL
+           WHERE level <> 'info' AND (ended_at IS NULL OR ack_at IS NULL)
            ORDER BY ended_at IS NULL DESC, suspicious IS NOT NULL DESC, id DESC"#
     )
     .fetch_all(&state.pool)
@@ -262,7 +295,13 @@ struct ListTpl {
 fn rule_text() -> String {
     format!(
         "Một tiến trình chiếm trên {PROC_PCT:.0}% CPU toàn máy liên tục {PROC_MIN} phút, \
-         hoặc CPU toàn máy trên {TOTAL_PCT:.0}% liên tục {TOTAL_MIN} phút."
+         hoặc CPU toàn máy trên {TOTAL_PCT:.0}% liên tục {TOTAL_MIN} phút. Mức \
+         \"Cần chú ý\" khi không ai dùng máy (không thao tác từ {AWAY_MIN} phút, khóa màn \
+         hình hoặc không đăng nhập) hoặc khi đã kéo dài {ACTIVE_MAX_MIN} phút; người dùng \
+         đang làm việc thì chỉ \"Ghi nhận\". Công cụ lập trình quen thuộc (trình biên dịch, \
+         node, python, java, Docker…) chạy từ thư mục chuẩn luôn chỉ \"Ghi nhận\". Tiến \
+         trình đáng ngờ trên {SUSPICIOUS_PCT:.0}% liên tục {SUSPICIOUS_MIN} phút là \
+         \"Đáng ngờ\", bất kể người dùng và danh sách được phép."
     )
 }
 
@@ -347,6 +386,63 @@ pub async fn ack(
     match (form.next.as_str(), machine_id) {
         ("machine", Some(m)) => Redirect::to(&format!("/machines/{m}")).into_response(),
         _ => Redirect::to(BACK).into_response(),
+    }
+}
+
+/// Cho phép tiến trình của một cảnh báo (mọi máy), đóng và đánh dấu đã xem
+/// cảnh báo; chỉ admin, không áp dụng cho cảnh báo đáng ngờ.
+pub async fn allow(
+    user: AuthUser,
+    State(state): State<WebState>,
+    Path(id): Path<i64>,
+    Form(form): Form<AckForm>,
+) -> Response {
+    if !user.is_admin() {
+        return viewer(&user);
+    }
+    let row = match sqlx::query!(
+        "SELECT machine_id, proc_name, level FROM cpu_alerts WHERE id = ?",
+        id
+    )
+    .fetch_optional(&state.pool)
+    .await
+    {
+        Ok(r) => r,
+        Err(err) => return internal_error(err),
+    };
+    let Some((machine_id, name)) = row
+        .filter(|r| r.level != "suspicious")
+        .and_then(|r| r.proc_name.map(|n| (r.machine_id, n)))
+    else {
+        return error_page(
+            StatusCode::BAD_REQUEST,
+            &user,
+            "Không cho phép được",
+            "Cảnh báo này không có tên tiến trình, hoặc tiến trình đáng ngờ.",
+            BACK.into(),
+        );
+    };
+    let now = unix_now();
+    let done = async {
+        cpualert::add_ignore(&state.pool, &name, None, user.id, now).await?;
+        // Tiến trình đã được phép: đóng luôn cảnh báo (sẽ không mở lại).
+        sqlx::query!(
+            "UPDATE cpu_alerts SET ended_at = ? WHERE id = ? AND ended_at IS NULL",
+            now,
+            id
+        )
+        .execute(&state.pool)
+        .await?;
+        cpualert::ack(&state.pool, id, user.id, now).await
+    };
+    if let Err(err) = done.await {
+        return internal_error(err);
+    }
+    state.store.notify(machine_id);
+    if form.next == "machine" {
+        Redirect::to(&format!("/machines/{machine_id}")).into_response()
+    } else {
+        Redirect::to(BACK).into_response()
     }
 }
 

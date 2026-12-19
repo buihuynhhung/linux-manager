@@ -18,6 +18,15 @@ notes from the matching section below.
   with an open or unseen alert count as needing attention.
 - The agent reports its five busiest processes in each heartbeat; the machine
   page lists them.
+- High CPU alerts have three levels so developer machines stay quiet while
+  people build, run Docker or test: **Suspicious** (a suspicious process above
+  50% for 5 minutes, always), **Needs attention** (high CPU while nobody is using
+  the machine, or for more than an hour), and **Recorded** (the user is working,
+  or a well-known compiler, runtime or Docker daemon from its usual location).
+  Only the first two count as needing attention. Alerts gain an **Allow** button.
+  Toolchains under `~/.cargo`, `~/.nvm`, `.venv` and similar, `go run` binaries
+  and processes left with a deleted binary after a package upgrade are no longer
+  flagged as suspicious.
 
 ## [0.3.0] - 2026-12-19
 

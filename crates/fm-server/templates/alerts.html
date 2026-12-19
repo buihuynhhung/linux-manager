@@ -2,7 +2,7 @@
 {% block title %}Cảnh báo CPU · Fleet manager{% endblock %}
 {% block content %}
 <h1>Cảnh báo CPU cao</h1>
-<p class="muted small">Cảnh báo khi: {{ rule }} Tiến trình chạy từ thư mục tạm hay ẩn, có file chạy đã bị xóa, mang tên giống phần mềm đào coin hoặc mượn tên luồng nhân được đánh dấu <strong>đáng ngờ</strong>. Cảnh báo tự hết khi CPU trở lại bình thường suốt 5 phút; máy vẫn ở nhóm "Cần chú ý" cho tới khi admin bấm Đã xem.</p>
+<p class="muted small">Cảnh báo khi: {{ rule }} Tiến trình chạy từ thư mục tạm hay ẩn, có file chạy đã bị xóa, mang tên giống phần mềm đào coin hoặc mượn tên luồng nhân được đánh dấu <strong>đáng ngờ</strong>. Cảnh báo tự hết khi CPU trở lại bình thường suốt 5 phút. Máy có cảnh báo "Cần chú ý" hoặc "Đáng ngờ" ở nhóm Cần chú ý cho tới khi admin bấm Đã xem; "Cho phép" thêm tiến trình vào danh sách bên dưới.</p>
 <div class="table-wrap">
 <table class="list">
   <thead><tr><th>Máy</th><th>Bắt đầu</th><th>Loại</th><th>Tiến trình</th><th>CPU tb / đỉnh</th><th>Kéo dài</th><th>Trạng thái</th></tr></thead>
@@ -11,12 +11,12 @@
   <tr>
     <td><a href="/machines/{{ a.machine_id }}">{{ a.hostname }}</a></td>
     <td>{% if let Some(t) = a.started %}<time datetime="{{ t.iso }}">{{ t.text }}</time>{% endif %}</td>
-    <td>{{ a.kind }}</td>
+    <td>{{ a.kind }}<div><span class="badge {{ a.level_class() }}">{{ a.level_text() }}</span></div></td>
     <td>{% if a.process.is_empty() %}<span class="muted">—</span>{% else %}{{ a.process }}{% endif %}{% if let Some(u) = a.user %} <span class="muted small">· {{ u }}</span>{% endif %}{% if let Some(e) = a.exe %}<div class="muted small"><code>{{ e }}</code></div>{% endif %}{% if let Some(s) = a.suspicious %}<div><span class="badge err">Đáng ngờ: {{ s }}</span></div>{% endif %}</td>
     <td>{{ a.avg }} / {{ a.peak }}</td>
     <td>{{ a.duration }}{% if let Some(t) = a.ended %}<div class="muted small">hết lúc <time datetime="{{ t.iso }}">{{ t.text }}</time></div>{% endif %}</td>
     <td>{% if a.open %}<span class="badge err">Đang diễn ra</span>{% else %}<span class="badge off">Đã hết</span>{% endif %}
-      {% if a.acked() %}<div class="muted small">{% if let Some(u) = a.acked_by %}{{ u }} đã xem{% else %}đã xem{% endif %}{% if let Some(t) = a.acked_at %} <time datetime="{{ t.iso }}">{{ t.text }}</time>{% endif %}</div>{% else %}{% if is_admin %}<form method="post" action="/alerts/{{ a.id }}/ack" class="inline-action"><button type="submit">Đã xem</button></form>{% endif %}{% endif %}</td>
+      {% if a.acked() %}<div class="muted small">{% if let Some(u) = a.acked_by %}{{ u }} đã xem{% else %}đã xem{% endif %}</div>{% endif %}{% if is_admin %}{% if a.needs_ack() %}<form method="post" action="/alerts/{{ a.id }}/ack" class="inline-action"><button type="submit">Đã xem</button></form> {% endif %}{% if a.allowable() %}<form method="post" action="/alerts/{{ a.id }}/allow" class="inline-action"><button type="submit" title="Không cảnh báo tiến trình này nữa (mọi máy)">Cho phép</button></form>{% endif %}{% endif %}</td>
   </tr>
   {% endfor %}
   </tbody>

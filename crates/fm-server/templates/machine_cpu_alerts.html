@@ -8,12 +8,12 @@
   {% for a in alerts %}
   <tr>
     <td>{% if let Some(t) = a.started %}<time datetime="{{ t.iso }}">{{ t.text }}</time>{% endif %}</td>
-    <td>{{ a.kind }}</td>
+    <td>{{ a.kind }}<div><span class="badge {{ a.level_class() }}">{{ a.level_text() }}</span></div></td>
     <td>{% if a.process.is_empty() %}<span class="muted">—</span>{% else %}{{ a.process }}{% endif %}{% if let Some(u) = a.user %} <span class="muted small">· {{ u }}</span>{% endif %}{% if let Some(e) = a.exe %}<div class="muted small"><code>{{ e }}</code></div>{% endif %}{% if let Some(s) = a.suspicious %}<div><span class="badge err">Đáng ngờ: {{ s }}</span></div>{% endif %}</td>
     <td>{{ a.avg }} / {{ a.peak }}</td>
     <td>{{ a.duration }}</td>
     <td>{% if a.open %}<span class="badge err">Đang diễn ra</span>{% else %}<span class="badge off">Đã hết</span>{% endif %}
-      {% if a.acked() %}<div class="muted small">{% if let Some(u) = a.acked_by %}{{ u }} đã xem{% else %}đã xem{% endif %}</div>{% else %}{% if is_admin %}<form method="post" action="/alerts/{{ a.id }}/ack" class="inline-action"><input type="hidden" name="next" value="machine"><button type="submit">Đã xem</button></form>{% endif %}{% endif %}</td>
+      {% if a.acked() %}<div class="muted small">{% if let Some(u) = a.acked_by %}{{ u }} đã xem{% else %}đã xem{% endif %}</div>{% endif %}{% if is_admin %}{% if a.needs_ack() %}<form method="post" action="/alerts/{{ a.id }}/ack" class="inline-action"><input type="hidden" name="next" value="machine"><button type="submit">Đã xem</button></form> {% endif %}{% if a.allowable() %}<form method="post" action="/alerts/{{ a.id }}/allow" class="inline-action"><input type="hidden" name="next" value="machine"><button type="submit" title="Không cảnh báo tiến trình này nữa (mọi máy)">Cho phép</button></form>{% endif %}{% endif %}</td>
   </tr>
   {% endfor %}
   </tbody>
