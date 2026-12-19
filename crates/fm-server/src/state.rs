@@ -162,9 +162,22 @@ impl StateStore for SqliteStore {
                 user: UserState::from_heartbeat(hb),
             },
         );
-        let obs = self
-            .cpu_watch
-            .observe(machine_id, now, hb.cpu_pct.get(), hb.top_procs.as_ref());
+        // Không ai dùng máy: không đăng nhập, hoặc không thao tác/khóa màn hình
+        // từ AWAY_MIN phút. Agent cũ có người đăng nhập thì coi là đang dùng.
+        let away = match UserState::from_heartbeat(hb) {
+            UserState::Nobody => true,
+            UserState::Idle(s) => {
+                i64::try_from(s).unwrap_or(i64::MAX) >= crate::cpualert::AWAY_MIN * 60
+            }
+            UserState::Busy => false,
+        };
+        let obs = self.cpu_watch.observe(
+            machine_id,
+            now,
+            hb.cpu_pct.get(),
+            hb.top_procs.as_ref(),
+            away,
+        );
         // Lỗi ở phần cảnh báo không làm hỏng heartbeat (đã ghi xong ở trên).
         match crate::cpualert::sync(&self.pool, machine_id, &obs).await {
             Ok(true) => self.notify(machine_id),

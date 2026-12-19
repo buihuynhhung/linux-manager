@@ -139,6 +139,7 @@ pub fn router(state: WebState) -> Router {
         .route("/machines/{id}/cpu-alerts", get(alerts::machine_alerts))
         .route("/alerts", get(alerts::list))
         .route("/alerts/{id}/ack", post(alerts::ack))
+        .route("/alerts/{id}/allow", post(alerts::allow))
         .route("/alerts/ignores", post(alerts::add_ignore))
         .route("/alerts/ignores/{id}/delete", post(alerts::delete_ignore))
         .route("/history", get(history::history))
