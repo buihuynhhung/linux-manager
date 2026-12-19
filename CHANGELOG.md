@@ -7,26 +7,38 @@ notes from the matching section below.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-19
+
 ### Added
 
-- **High CPU alerts** (`/alerts`): the server raises an alert when one process
-  uses more than 70% of a machine's CPU for 10 minutes, or the whole machine
-  stays above 90% for 15 minutes. Processes that run from a temporary or hidden
-  directory, whose binary was deleted, that look like a coin miner, or that
-  borrow a kernel thread name are flagged as suspicious. Admins can mark alerts
-  as seen and allow known heavy processes (all machines or one tag). Machines
-  with an open or unseen alert count as needing attention.
+- **High CPU alerts** (`/alerts`): the server raises an alert that names the
+  process when one process uses more than 70% of a machine's CPU for 10
+  minutes, or the whole machine stays above 90% for 15 minutes. Alerts have
+  three levels so developer machines stay quiet while people build, run Docker
+  or test:
+  - **Suspicious**: a process above 50% for 5 minutes that runs from a
+    temporary or hidden directory, whose binary was deleted, that looks like a
+    coin miner, or that borrows a kernel thread name. Always raised.
+  - **Needs attention**: high CPU while nobody is using the machine (logged
+    out, or no input or screen locked for 15 minutes), or for more than an hour.
+  - **Recorded**: the user is working, or a well-known compiler, runtime or
+    Docker daemon runs from its usual location. Listed only.
+  Admins can mark alerts as seen and allow known heavy processes for all
+  machines or one tag, also with an **Allow** button on an alert. Machines with
+  an open or unseen alert that needs attention are in the "needs attention"
+  group.
 - The agent reports its five busiest processes in each heartbeat; the machine
   page lists them.
-- High CPU alerts have three levels so developer machines stay quiet while
-  people build, run Docker or test: **Suspicious** (a suspicious process above
-  50% for 5 minutes, always), **Needs attention** (high CPU while nobody is using
-  the machine, or for more than an hour), and **Recorded** (the user is working,
-  or a well-known compiler, runtime or Docker daemon from its usual location).
-  Only the first two count as needing attention. Alerts gain an **Allow** button.
-  Toolchains under `~/.cargo`, `~/.nvm`, `.venv` and similar, `go run` binaries
-  and processes left with a deleted binary after a package upgrade are no longer
-  flagged as suspicious.
+
+### Upgrading from 0.3.0
+
+1. Back up the database (`docs/OPERATIONS.md`, Backup).
+2. Server: set `FM_IMAGE=ghcr.io/buihuynhhung/linux-manager:0.4.0`, put the
+   signed 0.4.0 package in `deploy/dist`, then
+   `docker compose pull && docker compose up -d --force-recreate`. The
+   migrations run on start.
+3. Agents update themselves to 0.4.0 once they reconnect. Until then a machine
+   only gets whole-machine alerts, without the process name.
 
 ## [0.3.0] - 2026-12-19
 
@@ -114,6 +126,7 @@ sha256sum -c SHA256SUMS --ignore-missing
 `fm-agent_*.deb.sig` (when attached) is the ed25519 signature that agents
 check before self-updating.
 
-[Unreleased]: https://github.com/buihuynhhung/linux-manager/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/buihuynhhung/linux-manager/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/buihuynhhung/linux-manager/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/buihuynhhung/linux-manager/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/buihuynhhung/linux-manager/releases/tag/v0.2.0
