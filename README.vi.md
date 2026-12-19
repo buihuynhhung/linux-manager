@@ -8,6 +8,28 @@ Tự host, viết bằng Rust, gồm đúng hai binary. Không cần Landscape, 
 
 ![Danh sách máy: thẻ tóm tắt, bộ lọc, bản vá bảo mật và cảnh báo của từng máy](docs/screenshots/machines.png)
 
+## Có gì mới
+
+### 0.4.0: Cảnh báo CPU cao, hiểu máy của lập trình viên
+
+![Cảnh báo CPU cao: tiến trình đào coin chạy từ /tmp, bản build không ai ngồi máy, lần biên dịch chỉ ghi nhận](docs/screenshots/alerts.png)
+
+- **Chỉ đúng tiến trình, không chỉ một con số.** Khi một tiến trình chiếm trên 70% CPU toàn máy suốt 10 phút, hoặc cả máy trên 90% suốt 15 phút, fleet-manager mở cảnh báo kèm tên tiến trình, đường dẫn, người chạy, CPU trung bình và đỉnh.
+- **Bắt phần mềm đào coin, mã độc.** Tiến trình chạy từ `/tmp` hay thư mục ẩn, có file chạy đã bị xóa, mang tên giống phần mềm đào coin hoặc mượn tên luồng nhân bị đánh dấu **Đáng ngờ** chỉ sau 5 phút, luôn luôn.
+- **Không báo nhầm khi người ta đang làm việc.** Build, Docker, chạy test trên máy lập trình chỉ được **ghi nhận** khi người dùng đang ngồi máy. Cảnh báo chỉ **cần chú ý** khi không ai dùng máy hoặc tải kéo dài quá một giờ.
+- **Một nút Cho phép** cho phần mềm nặng quen thuộc, trên mọi máy hoặc theo tag. Trang chi tiết máy hiện năm tiến trình ngốn CPU nhất.
+
+### 0.3.0: Tự vá bảo mật khi không ai dùng máy
+
+![Vá khi máy rảnh: chính sách theo tag với thời gian rảnh, ngưỡng CPU và khung giờ](docs/screenshots/auto-update.png)
+
+- **Vá mà không làm phiền ai.** Bản vá bảo mật tự cài khi không ai thao tác (hoặc đã khóa màn hình) 15 phút và CPU thấp. Trạng thái rảnh đọc từ systemd-logind nên tính cả phiên desktop, TTY và SSH.
+- **Nhẹ nhàng với máy.** `apt` chạy ở độ ưu tiên CPU và đĩa thấp nhất (`nice`/`ionice`), chỉ cài bản vá bảo mật, mỗi lần chạy đều có trong lịch sử lệnh.
+- **Theo luật của bạn.** Chọn mọi máy, một tag hoặc một máy; chỉnh thời gian rảnh, ngưỡng CPU, và có thể giới hạn trong buổi tối hoặc giờ nghỉ trưa.
+- **Không vá chồng chéo.** Trang cảnh báo những máy vẫn bật `unattended-upgrades` của Ubuntu theo timer riêng.
+
+Chi tiết và cách nâng cấp có trong [CHANGELOG.md](CHANGELOG.md).
+
 ## Có phải thứ bạn đang tìm?
 
 fleet-manager dành cho bạn nếu:
@@ -87,7 +109,7 @@ docker compose logs fm-server | grep temporary_password  # mật khẩu tạm c�
 docker compose cp fm-server:/data/ca/web-ca.crt .       # import vào trình duyệt
 ```
 
-Không muốn build thì chạy image dựng sẵn: `echo 'FM_IMAGE=ghcr.io/buihuynhhung/linux-manager:0.2.0' >> .env && docker compose pull && docker compose up -d`. Gói, binary và checksum của từng phiên bản có ở trang [Releases](https://github.com/buihuynhhung/linux-manager/releases); thay đổi ghi trong [CHANGELOG.md](CHANGELOG.md).
+Không muốn build thì chạy image dựng sẵn: `echo 'FM_IMAGE=ghcr.io/buihuynhhung/linux-manager:0.4.0' >> .env && docker compose pull && docker compose up -d`. Gói, binary và checksum của từng phiên bản có ở trang [Releases](https://github.com/buihuynhhung/linux-manager/releases); thay đổi ghi trong [CHANGELOG.md](CHANGELOG.md).
 
 Mở `https://fm.congty.local`, đăng nhập bằng `admin` và mật khẩu tạm, đặt mật khẩu mới, quét mã TOTP.
 
@@ -125,7 +147,7 @@ Rust (edition 2024) · axum · tokio · rustls · sqlx + SQLite (WAL) · askama 
 | --- | --- |
 | `crates/fm-proto` | Kiểu tin nhắn agent ↔ server, kiểm tra phạm vi ngay khi deserialize |
 | `crates/fm-agent` | Agent: đăng ký, kết nối, heartbeat, inventory, thực thi lệnh |
-| `crates/fm-server` | Server: CA, gateway, presence, hàng đợi lệnh, lịch, web UI, migration |
+| `crates/fm-server` | Server: CA, gateway, presence, hàng đợi lệnh, lịch, vá khi rảnh, cảnh báo CPU, web UI, migration |
 | `deploy` | Dockerfile, docker-compose, unit systemd, script backup |
 | `docs` | [Thiết kế](docs/DESIGN.md), [vận hành](docs/OPERATIONS.md), các bước phát triển |
 
