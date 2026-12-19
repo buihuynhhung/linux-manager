@@ -1,0 +1,29 @@
+# Mỗi tuần mở PR nâng phiên bản GitHub Actions và crate Cargo.
+# Theo CLAUDE.md, không nhận dependency mới qua đây; chỉ nâng bản đã có.
+# tokio-tungstenite phải trùng bản axum dùng, nên nâng cùng lúc với axum.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: ci
+
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      # Nhóm đầu khớp thì nhận; axum và tungstenite luôn đi cùng nhau.
+      axum-tungstenite:
+        patterns: [axum, tokio-tungstenite, tungstenite]
+      cargo-minor-patch:
+        update-types: [minor, patch]
+    commit-message:
+      prefix: chore
+      include: scope
