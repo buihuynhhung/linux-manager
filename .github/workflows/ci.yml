@@ -1,0 +1,46 @@
+# Kiểm tra mỗi PR và mỗi lần đẩy lên main: cùng ba lệnh trong CLAUDE.md
+# (fmt, clippy -D warnings, test). Macro sqlx::query! cần DB mẫu nên tạo
+# target/dev.db bằng `cargo xtask dev-db` trước.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: fmt, clippy, test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Format
+        run: cargo fmt --all --check
+
+      - name: Sample DB for sqlx::query!
+        run: cargo xtask dev-db
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace --locked
