@@ -1,5 +1,10 @@
 # fleet-manager
 
+[![CI](https://github.com/buihuynhhung/linux-manager/actions/workflows/ci.yml/badge.svg)](https://github.com/buihuynhhung/linux-manager/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/buihuynhhung/linux-manager)](https://github.com/buihuynhhung/linux-manager/releases/latest)
+[![Container image](https://img.shields.io/badge/ghcr.io-linux--manager-2496ED?logo=docker&logoColor=white)](https://github.com/buihuynhhung/linux-manager/pkgs/container/linux-manager)
+[![License: MIT](https://img.shields.io/github/license/buihuynhhung/linux-manager)](LICENSE)
+
 [English](README.md) · **Tiếng Việt**
 
 **Quản lý cả dàn máy Ubuntu của công ty từ một trang web: biết máy nào đang bật, máy nào thiếu bản vá, rồi bấm một nút để cập nhật, khởi động lại hay tắt máy.**
@@ -139,6 +144,8 @@ Một công cụ ra lệnh được cho mọi máy là mục tiêu hấp dẫn, 
 
 Chỉ mở cổng 443 và 8443 cho LAN và dải VPN, không mở ra internet. Thư mục CA phải sao lưu riêng, mã hóa và cất ngoại tuyến (xem [OPERATIONS.md](docs/OPERATIONS.md#backup)).
 
+Phát hiện lỗ hổng bảo mật? Hãy báo kín qua GitHub, xem [SECURITY.md](SECURITY.md).
+
 ## Công nghệ
 
 Rust (edition 2024) · axum · tokio · rustls · sqlx + SQLite (WAL) · askama + htmx (không Node, không bundler) · Docker Compose · systemd.
@@ -153,7 +160,7 @@ Rust (edition 2024) · axum · tokio · rustls · sqlx + SQLite (WAL) · askama 
 
 ## Phát triển
 
-Quy ước làm việc ở [CLAUDE.md](CLAUDE.md), thiết kế ở [docs/DESIGN.md](docs/DESIGN.md). Chạy thử cục bộ ở [OPERATIONS.md](docs/OPERATIONS.md#chạy-thử-khi-phát-triển). Trước mỗi commit:
+Mọi đóng góp đều được hoan nghênh, bắt đầu từ [CONTRIBUTING.md](CONTRIBUTING.md) (tiếng Anh). Quy ước làm việc ở [CLAUDE.md](CLAUDE.md), thiết kế ở [docs/DESIGN.md](docs/DESIGN.md). Chạy thử cục bộ ở [OPERATIONS.md](docs/OPERATIONS.md#chạy-thử-khi-phát-triển). Trước mỗi commit:
 
 ```bash
 cargo xtask dev-db        # DB mẫu cho sqlx::query!, chạy một lần sau khi clone hoặc thêm migration
