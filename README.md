@@ -10,6 +10,28 @@ Self-hosted, written in Rust, exactly two binaries. No Landscape, Ubuntu Pro, An
 
 ![Machine list: summary cards, filters, security patches and warnings per machine](docs/screenshots/machines.png)
 
+## What's new
+
+### 0.4.0: High CPU alerts that understand developer machines
+
+![High CPU alerts: suspicious miner from /tmp, an unattended build, and a recorded compile](docs/screenshots/alerts.png)
+
+- **Catch the process, not just the number.** When one process holds more than 70% of a machine's CPU for 10 minutes, or the whole machine stays above 90% for 15 minutes, fleet-manager opens an alert with the process name, path, user, average and peak CPU.
+- **Spot coin miners and malware.** A process running from `/tmp` or a hidden folder, whose binary was deleted, named like a miner or borrowing a kernel thread name is flagged **Suspicious** after only 5 minutes, always.
+- **No noise while people work.** Builds, Docker and test runs on developer machines are only **recorded** while the user is at the keyboard. An alert **needs attention** only when nobody is using the machine or the load lasts over an hour.
+- **One click to allow** a known heavy program, for every machine or one tag. The machine page lists its five busiest processes.
+
+### 0.3.0: Security patches while nobody is looking
+
+![Patch when idle: policies per tag with idle time, CPU threshold and time window](docs/screenshots/auto-update.png)
+
+- **Patch without interrupting anyone.** Security updates install by themselves once nobody has touched the machine (or the screen is locked) for 15 minutes and the CPU is quiet. Idle is read from systemd-logind, so it covers desktop, TTY and SSH sessions.
+- **Gentle on the machine.** `apt` runs at the lowest CPU and disk priority (`nice`/`ionice`), only security updates are installed, and every run lands in the command history.
+- **Your rules.** Pick all machines, a tag or a single machine, tune the idle time and CPU threshold, and optionally limit it to evenings or lunch breaks.
+- **No surprise double-patching.** The page warns about machines where Ubuntu's own `unattended-upgrades` still runs on its timer.
+
+Full details and upgrade steps are in [CHANGELOG.md](CHANGELOG.md).
+
 ## Is this what you're looking for?
 
 fleet-manager is for you if:
@@ -89,7 +111,7 @@ docker compose logs fm-server | grep temporary_password  # admin's temporary pas
 docker compose cp fm-server:/data/ca/web-ca.crt .        # import into your browser
 ```
 
-To skip the build, run the prebuilt image instead: `echo 'FM_IMAGE=ghcr.io/buihuynhhung/linux-manager:0.2.0' >> .env && docker compose pull && docker compose up -d`. Packages, binaries and checksums for each version are on the [Releases](https://github.com/buihuynhhung/linux-manager/releases) page; changes are listed in [CHANGELOG.md](CHANGELOG.md).
+To skip the build, run the prebuilt image instead: `echo 'FM_IMAGE=ghcr.io/buihuynhhung/linux-manager:0.4.0' >> .env && docker compose pull && docker compose up -d`. Packages, binaries and checksums for each version are on the [Releases](https://github.com/buihuynhhung/linux-manager/releases) page; changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
 Open `https://fm.example.local`, sign in as `admin` with the temporary password, set a new password and scan the TOTP code.
 
@@ -127,7 +149,7 @@ Rust (edition 2024) · axum · tokio · rustls · sqlx + SQLite (WAL) · askama 
 | --- | --- |
 | `crates/fm-proto` | Agent ↔ server message types, range-checked at deserialization |
 | `crates/fm-agent` | Agent: enrollment, connection, heartbeat, inventory, command execution |
-| `crates/fm-server` | Server: CA, gateway, presence, command queue, schedules, web UI, migrations |
+| `crates/fm-server` | Server: CA, gateway, presence, command queue, schedules, idle patching, CPU alerts, web UI, migrations |
 | `deploy` | Dockerfile, docker-compose, systemd unit, backup script |
 | `docs` | [Design](docs/DESIGN.md), [operations](docs/OPERATIONS.md), development steps (in Vietnamese) |
 
