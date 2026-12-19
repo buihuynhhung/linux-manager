@@ -1,0 +1,46 @@
+name: Bug report
+description: Something does not work as expected
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. For a security problem, use **Report a vulnerability** on the Security tab instead.
+        Báo lỗi bằng tiếng Việt cũng được.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open the machine page
+        2. Click Update
+        3. ...
+  - type: input
+    id: server-version
+    attributes:
+      label: Server version
+      description: The image tag or release you deployed (FM_IMAGE in deploy/.env)
+      placeholder: "0.4.0"
+    validations:
+      required: true
+  - type: input
+    id: agent-version
+    attributes:
+      label: Agent version and Ubuntu release
+      description: "`fm-agent --version` and `lsb_release -ds` on the affected machine"
+      placeholder: "0.4.0 on Ubuntu 24.04.3 LTS"
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: |
+        `docker compose logs fm-server` and/or `journalctl -u fm-agent`, around the time of the problem.
+        Remove host names, IPs and anything secret before pasting.
+      render: text
